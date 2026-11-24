@@ -11,6 +11,7 @@ resumes. While the daily scrape (or `avn run`) holds the run lock, the backfill 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import calendar
 import logging
 import re
@@ -33,8 +34,8 @@ from .discover.archive import ArchiveLayout, ArchiveReader, ArchiveResult, disco
 from .export import export_all
 from .fetch import Fetcher
 from .lock import is_locked
-from .pipeline import (_PERMANENT_FAILURES, Judge, Progress, _fetch_one, _save, _write_run_log, as_downloaded,
-                       by_host_turns)
+from .pipeline import (_PERMANENT_FAILURES, HostTurns, Judge, Progress, _fetch_one, _save, _write_run_log,
+                       as_downloaded)
 from .storage import PostgresStorage, Storage
 from .geo import about_bangladesh
 from .urls import article_id, host_of, international_section, off_topic_section, slug_text
@@ -342,6 +343,8 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
 
         async def discover(src: Source) -> tuple[Source, ArchiveResult]:
             await gate.wait()
+            # Set before anything can fail: the outlet's status and progress row read it.
+            info[src.id] = {"layout": "none", "indexes": []}
             try:
                 layout = layouts.get(src.id)
                 if layout is None:
@@ -358,20 +361,6 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
                 log.warning("archive discovery failed for %s: %r", src.id, exc)
                 return src, ArchiveResult(src.id, error=repr(exc))
 
-        progress.start_phase(f"{period.label} sitemaps read (outlets)", [s.id for s in sources])
-        found = await asyncio.gather(*(progress.counted(discover(s), s.id) for s in sources))
-        candidates: dict[str, Candidate] = {}
-        for src, arch in found:
-            info[src.id].update(files=arch.files, missing_files=arch.missing, error=arch.error)
-            per[src.id]["candidates"] = len(arch.candidates)
-            for c in arch.candidates:
-                candidates.setdefault(article_id(c.url), c)
-
-        known = await storage.known_ids(candidates.keys(), include_old=False)
-        selected = await asyncio.to_thread(_select, candidates, known, classifier, untitled, per)
-        log.info("backfill %s: %d candidates, %d known, %d to download", period.label, len(candidates),
-                 len(known), len(selected))
-
         judge = Judge(classifier=classifier, storage=storage, tz=tz, run_id=run_id, by_id=by_id,
                       recent=await storage.titles_published(start - timedelta(days=3), end + timedelta(days=3)),
                       window_from=start - timedelta(days=1), window_to=end + timedelta(days=1), mark_old=False)
@@ -379,11 +368,47 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
 
         async def fetch(c: Candidate):
             await gate.wait()
-            return await _fetch_one(fetcher, c)
+            return await progress.counted(_fetch_one(fetcher, c), c.source_id)
 
-        progress.start_phase(f"{period.label} articles downloaded", [c.source_id for c in selected])
+        # Each outlet's downloads start as soon as its own sitemaps are read (ticket-034): one
+        # slow outlet (azadi, 154 WordPress files) used to hold every download for 31 minutes.
+        turns = HostTurns(fetch)
+        found: dict[str, ArchiveResult] = {}
+        claimed: set[str] = set()  # article ids already queued by an outlet that finished first
+        totals = Counter()
+
+        async def discover_and_queue(src: Source) -> None:
+            _, arch = await discover(src)
+            found[src.id] = arch
+            info[src.id].update(files=arch.files, missing_files=arch.missing, error=arch.error)
+            per[src.id]["candidates"] = len(arch.candidates)
+            mine: dict[str, Candidate] = {}
+            for c in arch.candidates:
+                key = article_id(c.url)
+                if key not in claimed:
+                    claimed.add(key)
+                    mine[key] = c
+            known = await storage.known_ids(mine.keys(), include_old=False) if mine else set()
+            selected = await asyncio.to_thread(_select, mine, known, classifier, untitled, per) if mine else []
+            totals.update(candidates=len(mine), known=len(known), selected=len(selected))
+            progress.extend([c.source_id for c in selected])
+            progress.note = f"sitemaps read: {len(found)}/{len(sources)} outlets"
+            turns.add(selected)
+
+        async def produce() -> None:
+            try:
+                await asyncio.gather(*(discover_and_queue(s) for s in sources))
+            finally:
+                turns.close()
+            progress.note = ""
+            log.info("backfill %s: %d candidates, %d known, %d to download", period.label,
+                     totals["candidates"], totals["known"], totals["selected"])
+
+        progress.start_phase(f"{period.label} articles downloaded", [])
+        progress.note = f"sitemaps read: 0/{len(sources)} outlets"
         progress.saved = 0
-        downloads = as_downloaded([progress.counted(fetch(c), c.source_id) for c in by_host_turns(selected)])
+        producer = asyncio.create_task(produce())
+        downloads = as_downloaded(turns)
         try:
             async for c, html, ex in downloads:
                 counts = per[c.source_id]
@@ -404,8 +429,13 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
                 if len(seen) >= 100 and not opts.dry_run:
                     await storage.mark_seen(seen)
                     seen = []
+            await producer  # re-raises a failure of the sitemap side
         finally:
             await downloads.aclose()
+            if not producer.done():
+                producer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.gather(producer, return_exceptions=True)
             if seen and not opts.dry_run:
                 await storage.mark_seen(seen)
         log.info("%s", progress.line().replace("progress:", "download done:"))
@@ -413,7 +443,8 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
         result.stopped = {h: why for h, why in fetcher.stopped_hosts().items() if host_of(f"https://{h}") in ours}
         http_stats = dict(fetcher.stats)
 
-    for src, arch in found:
+    for src in sources:
+        arch = found[src.id]
         counts = per[src.id]
         stopped = any(host_of(src.homepage) == host_of(f"https://{h}") for h in result.stopped)
         if arch.error:
@@ -424,6 +455,10 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
                 info[src.id]["layout"] = "undated"
         elif stopped or counts["temporary_failures"] or not finished:
             status = "partial"
+            info[src.id]["partial_reason"] = (
+                "site stopped: blocks, cooldown or not answering" if stopped
+                else f"{counts['temporary_failures']} downloads failed temporarily" if counts["temporary_failures"]
+                else "period not over")
         else:
             status = "done"
         info[src.id]["status"] = status

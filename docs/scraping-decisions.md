@@ -659,6 +659,8 @@ either a lost story (read as too old) or old news shown as new.
 - **Cost:** one log line per 5 min. Slower than the daily run's 60 s on purpose: a backfill
   runs 10x longer.
 - **Evidence:** 2024-06 backfill on 2026-11-24 (2.5 h of silence; sitemap stage 31 min).
+- **Partly replaced 2026-11-24 by 9.11:** no separate sitemap phase; the download line shows
+  `sitemaps read: k/n outlets` while they are read.
 
 ### 9.10 WordPress sitemap series: binary search for the period, then read back
 
@@ -675,6 +677,27 @@ either a lost story (read as too old) or old news shown as new.
   sonardesh 57 -> 5, dailyadin 33 -> 6, purbokone 33 -> 6 (1,744), amardesh 30 -> 6.
 - **Cost:** probes in the newer part are read only to steer (about log2(n)). A series whose
   dates are not in file order would be misjudged; WordPress numbers files by post id.
+
+### 9.11 A backfill outlet's downloads start when its own sitemaps are read
+
+- **Rule:** each outlet's links are selected (known check, pre-filter) and queued as soon as
+  its sitemaps are read; download workers take them one site at a time in turn and wait for
+  more until every outlet is read. Periods still run one after another.
+- **Replaces:** reading every outlet's sitemaps (`asyncio.gather`), then selecting and
+  downloading all at once (since ticket-019).
+- **Why:** the 2024-06 backfill (2026-11-24) downloaded nothing for its first 31 minutes while
+  one outlet (azadi) read 154 WordPress files; 210 outlets sat idle. 9.10 shortens that
+  series, but any slow site would do the same.
+- **Cost:** per-site pace unchanged, and all sites already downloaded together in the old
+  download stage, so no new block risk. The rest of ticket-034 (periods back to back per site,
+  daily per-site budget, `--plan`) waits for ticket-032 (pacing per server IP): it removes the
+  breaks between periods.
+- **Evidence:** test `test_a_slow_outlet_does_not_hold_back_another_outlets_downloads` (fails
+  on the old code). Live dry run 2024-06 azadi + dhakatribune with 9.10: sitemaps read in 48 s,
+  whole period 6.5 min (73 downloads), against 31 min of sitemaps alone on the real run.
+  Dry run 2025-01-20, all 211 outlets: sitemaps done at 2 min 24 s (the last outlet timing out),
+  but a kalerkantho article was already being downloaded at 41 s; the whole day took 5.6 min
+  (1,170 downloads, 170 would be saved).
 
 ---
 
@@ -744,3 +767,4 @@ either a lost story (read as too old) or old news shown as new.
 | 2026-11-23 | Any `<time>` in the `<article>`; written date only near the longest `<h1>`; ISO date fields; guess before URL | Title-matched headline, `<time>`s near it outside cards, Bangla/English written dates, URL day, guess checked | 5.1, 5.6, 5.8 |
 | 2026-11-24 | Backfill silent until the summary | Progress line every 5 min, saved and most left per outlet | 9.9 |
 | 2026-11-24 | WordPress sitemap files read newest first down to the period | Binary search for the period, then read back | 9.10 |
+| 2026-11-24 | Backfill reads every outlet's sitemaps, then downloads | Each outlet's downloads start when its sitemaps are read | 9.11 |

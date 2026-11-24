@@ -230,6 +230,96 @@ async def test_backfill_untitled_skip_and_dry_run(tmp_path, cfg, database, caplo
 
 
 @pytest.mark.anyio
+async def test_a_slow_outlet_does_not_hold_back_another_outlets_downloads(tmp_path, cfg, database, caplog):
+    """ticket-034: azadi's 154 sitemap files held every download for 31 minutes. Now an outlet's
+    downloads start as soon as its own sitemaps are read."""
+    import asyncio
+    import time
+    fast_site = make_archive_site(Counter())
+    events: list[tuple[float, str]] = []
+    slow_done = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "93.184.215.15":
+            events.append((time.monotonic(), f"slow {request.url.path} asked"))
+            if request.url.path == "/robots.txt":
+                await asyncio.sleep(1.0)  # a site that takes long to answer its sitemaps
+                slow_done.set()
+            events.append((time.monotonic(), f"slow {request.url.path} answered"))
+            return httpx.Response(404, stream=_Stream(b"no"))
+        events.append((time.monotonic(), f"fast {request.url.raw_path.decode()}"))
+        return await fast_site.handle_async_request(request)
+
+    config = make_config(tmp_path, cfg.keywords)
+    config.sources.append(Source(id="slow", name="Slow Daily", language="bn", type="regional",
+                                 homepage="http://93.184.215.15/"))  # another public IP literal
+    opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))])
+    with caplog.at_level(logging.INFO, logger="avn_scraper.scraper.backfill"):
+        [result] = await run_backfill(config, opts, transport=httpx.MockTransport(handler),
+                                      gate=RunGate(tmp_path / ".run.lock"))
+
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
+    article_at = min(t for t, e in events if e == f"fast /national/article/101/{SLUG}")
+    slow_answered = max(t for t, e in events if e == "slow /robots.txt answered")
+    assert article_at < slow_answered  # downloaded while the slow outlet was still reading
+    assert result.sources["slow"]["status"] == "failed"  # no sitemap: retried next time
+    assert result.sources["fake"]["status"] == "done"
+    assert any("backfill 2025-05: 4 candidates, 0 known, 2 to download" in r.message for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_an_outlet_whose_sitemap_index_raises_is_failed_not_a_crash(tmp_path, cfg, database, monkeypatch):
+    """An exception while reading one outlet's sitemap index left its info unset, and the
+    backfill then crashed with a KeyError for every outlet."""
+    from avn_scraper.scraper import backfill as bf
+    real = bf.discover_layout
+
+    async def flaky(fetcher, source):
+        if source.id == "broken":
+            raise RuntimeError("index parser blew up")
+        return await real(fetcher, source)
+
+    monkeypatch.setattr(bf, "discover_layout", flaky)
+    config = make_config(tmp_path, cfg.keywords)
+    config.sources.append(Source(id="broken", name="Broken Daily", language="bn", type="regional",
+                                 homepage="http://93.184.215.16/"))
+    opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))])
+    [result] = await run_backfill(config, opts, transport=make_archive_site(Counter()),
+                                  gate=RunGate(tmp_path / ".run.lock"))
+
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
+    broken = result.sources["broken"]
+    assert (broken["status"], broken["layout"]) == ("failed", "none")
+    assert "index parser blew up" in broken["error"]
+    assert result.sources["fake"]["status"] == "done"
+    storage = await PostgresStorage.open(tmp_path)
+    try:  # retried next time: failed, not done
+        rows = {r["source_id"]: r["status"] for r in await storage.backfill_progress()}
+        assert rows == {"fake": "done", "broken": "failed"}
+    finally:
+        await storage.close()
+
+
+@pytest.mark.anyio
+async def test_a_partial_outlet_says_why(tmp_path, cfg, database):
+    """kalbela was stopped by blocks on a 2025-01-20 dry run but reported "period not over":
+    the reason was guessed from download failures, and it had none."""
+    site = make_archive_site(Counter())
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if "sitemap" not in request.url.path and request.url.path != "/robots.txt":
+            return httpx.Response(403, stream=_Stream(b"forbidden"))  # every article refused
+        return await site.handle_async_request(request)
+
+    config = make_config(tmp_path, cfg.keywords)
+    opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))])
+    [result] = await run_backfill(config, opts, transport=httpx.MockTransport(handler),
+                                  gate=RunGate(tmp_path / ".run.lock"))
+    fake = result.sources["fake"]
+    assert (fake["status"], fake["partial_reason"]) == ("partial", "site stopped: blocks, cooldown or not answering")
+
+
+@pytest.mark.anyio
 async def test_gate_waits_for_the_daily_run(tmp_path):
     import asyncio
     lock = tmp_path / ".run.lock"

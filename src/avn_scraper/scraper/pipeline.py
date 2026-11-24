@@ -7,10 +7,10 @@ import contextlib
 import json
 import logging
 import time
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from typing import Any, TypeVar
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -70,6 +70,7 @@ class Progress:
         self.total: Counter[str] = Counter()
         self.left: Counter[str] = Counter()  # items left per outlet
         self.saved: int | None = None  # articles saved so far, when the caller counts them
+        self.note = ""  # shown after the counts, e.g. how many outlets' sitemaps are read
         self._task: asyncio.Task | None = None
 
     def group(self, source_id: str | None) -> str:
@@ -81,6 +82,11 @@ class Progress:
         self.done = Counter()
         self.total = Counter(self.group(sid) for sid in source_ids)
         self.left = Counter(sid for sid in source_ids if sid)
+
+    def extend(self, source_ids: list[str | None]) -> None:
+        """More items for the current phase, found while it runs (the backfill's downloads)."""
+        self.total.update(self.group(sid) for sid in source_ids)
+        self.left.update(sid for sid in source_ids if sid)
 
     async def counted(self, coro, source_id: str | None):
         """Await coro and count it as one finished item of the current phase."""
@@ -105,6 +111,8 @@ class Progress:
         groups = [f"{g} {self.done[g]}/{self.total[g]} ({requests[g]:,} requests)"
                   for g in self.GROUPS if self.total[g] or requests[g]]
         parts = [f"{self.phase}: " + ", ".join(groups or ["nothing yet"])]
+        if self.note:
+            parts.append(self.note)
         if self.saved is not None:
             parts.append(f"{self.saved:,} saved")
         if self.most_left and (top := [(sid, n) for sid, n in self.left.most_common(self.most_left) if n > 0]):
@@ -306,7 +314,50 @@ def by_host_turns(candidates: list[Candidate]) -> list[Candidate]:
     return out
 
 
-async def as_downloaded(fetches: list[Awaitable[T]], buffer: int = 128, workers: int = 256) -> AsyncIterator[T]:
+class HostTurns:
+    """Links handed out one site at a time in turn, like by_host_turns, while more are still
+    being added: the backfill adds each outlet's links as soon as its sitemaps are read, so its
+    downloads start without waiting for the slowest outlet. `take` waits while nothing is ready
+    and returns None once close() was called and every link was handed out."""
+
+    def __init__(self, make: Callable[[Candidate], Awaitable[T]]):
+        self._make = make
+        self._queues: dict[str, deque[Candidate]] = {}
+        self._turns: deque[str] = deque()  # hosts with links waiting, in turn order
+        self._closed = False
+        self._changed = asyncio.Event()
+
+    def add(self, candidates: Iterable[Candidate]) -> None:
+        for c in candidates:
+            host = host_of(c.url)
+            queue = self._queues.setdefault(host, deque())
+            if not queue:
+                self._turns.append(host)
+            queue.append(c)
+        self._changed.set()
+
+    def close(self) -> None:
+        """No more links will be added."""
+        self._closed = True
+        self._changed.set()
+
+    async def take(self) -> Awaitable[T] | None:
+        while True:
+            if self._turns:
+                host = self._turns.popleft()
+                queue = self._queues[host]
+                c = queue.popleft()
+                if queue:
+                    self._turns.append(host)
+                return self._make(c)
+            if self._closed:
+                return None
+            self._changed.clear()
+            await self._changed.wait()
+
+
+async def as_downloaded(fetches: list[Awaitable[T]] | HostTurns, buffer: int = 128,
+                        workers: int = 256) -> AsyncIterator[T]:
     """Results of `fetches` in the order they finish, with at most `workers + buffer` of them
     in memory at once.
 
@@ -316,13 +367,20 @@ async def as_downloaded(fetches: list[Awaitable[T]], buffer: int = 128, workers:
     at once, didn't bound memory: a task that finished while the queue was full held its page
     until there was room. A full run of 42,894 downloads reached 12 GB that way.) A result lives
     only until the caller is done with it.
+
+    `fetches` can also be a HostTurns that is still being filled: the workers wait for more
+    links until it is closed.
     """
     queue: asyncio.Queue = asyncio.Queue(maxsize=buffer)
-    todo = iter(fetches)
+    turns = fetches if isinstance(fetches, HostTurns) else None
+    todo = iter(()) if turns else iter(fetches)
     del fetches
 
+    async def next_fetch() -> Awaitable[T] | None:
+        return await turns.take() if turns else next(todo, None)
+
     async def worker() -> None:
-        for fetch in todo:
+        while (fetch := await next_fetch()) is not None:
             try:
                 item: Any = await fetch
             except asyncio.CancelledError:

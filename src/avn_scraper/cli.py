@@ -132,7 +132,7 @@ def _print_period(r: PeriodResult) -> None:
                   f"{selected} downloaded, saved {r.outcome.get('saved', 0)} - outlets {dict(statuses)}")
     for sid, s in sorted(r.sources.items()):
         if s["status"] in ("failed", "partial"):
-            why = s.get("error") or ("block cooldown / stopped" if s.get("temporary_failures") else "period not over")
+            why = s.get("error") or s.get("partial_reason") or "unknown"
             console.print(f"  [yellow]{sid}: {s['status']}[/] ({why})")
     for host, why in r.stopped.items():
         console.print(f"  [red]Not fetched: {host}: {why}[/]")

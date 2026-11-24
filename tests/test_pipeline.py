@@ -471,3 +471,51 @@ async def test_old_articles_found_by_the_date_probe_are_not_downloaded_again(tmp
     assert not any(requests[f"/news/{i}"] for i in (1, 2, 3))
     assert second.stats["selected_for_fetch"] == 0
     assert first.stats["probed_old_remembered"] == 3 and first.stats["selected_for_fetch"] == 0
+
+
+def test_host_turns_hands_out_links_while_they_are_still_added():
+    """ticket-034: the backfill adds each outlet's links when its sitemaps are read; downloads
+    take them one site at a time in turn and end only when the list is closed."""
+    from avn_scraper.scraper.pipeline import HostTurns, as_downloaded
+
+    def cand(url):
+        return Candidate(url=url, source_id=url.split("/")[2])
+
+    async def go():
+        got: list[str] = []
+
+        async def fetch(c):
+            await asyncio.sleep(0)
+            return c.url
+
+        turns = HostTurns(fetch)
+        turns.add([cand("https://a.com/1"), cand("https://a.com/2"), cand("https://b.com/1")])
+
+        async def later():
+            await asyncio.sleep(0.05)  # a slow outlet finishes its sitemaps
+            turns.add([cand("https://c.com/1")])
+            await asyncio.sleep(0.05)
+            turns.close()
+
+        task = asyncio.create_task(later())
+        async for url in as_downloaded(turns, workers=1):
+            got.append(url)
+        await task
+        return got
+
+    assert asyncio.run(go()) == ["https://a.com/1", "https://b.com/1", "https://a.com/2", "https://c.com/1"]
+
+
+def test_progress_total_grows_while_the_phase_runs():
+    from types import SimpleNamespace
+    from avn_scraper.scraper.pipeline import Progress
+
+    fetcher = SimpleNamespace(requests_failed=0, stopped_hosts=dict, requests_by_host=dict,
+                              source_for=lambda h: None)
+    p = Progress(fetcher, every=0, most_left=1)
+    p.start_phase("2024-06 articles downloaded", [])
+    p.note = "sitemaps read: 1/3 outlets"
+    p.extend(["pa", "pa"])
+    p.extend(["bb"])
+    assert p.line().startswith("progress: 2024-06 articles downloaded: national 0/3 (0 requests); "
+                               "sitemaps read: 1/3 outlets; most left: pa 2; 0m0")
