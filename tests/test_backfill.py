@@ -311,7 +311,62 @@ async def test_undated_sitemaps_are_skipped_after_one_file():
     source = Source(id="x", name="X", language="bn", type="regional", homepage="https://a.com/")
     result = await ArchiveReader(fetcher).month(source, layout, start, end)
     assert result.undated and result.candidates == []
-    assert fetcher.asked == ["https://a.com/post-sitemap3.xml"]
+    assert len(fetcher.asked) == 1  # the binary search's first probe finds it undated
+
+
+def _long_wp_series(n: int, first: date, days_per_file: int) -> dict[str, str]:
+    """n WordPress files numbered oldest first, each holding `days_per_file` days of posts."""
+    files = {}
+    for k in range(1, n + 1):
+        days = [first + timedelta(days=(k - 1) * days_per_file + i) for i in range(days_per_file)]
+        name = "post-sitemap.xml" if k == 1 else f"post-sitemap{k}.xml"
+        files[f"https://a.com/{name}"] = _wp_urlset(*((f"post-{d}", f"{d}T10:00:00+06:00") for d in days))
+    return files
+
+
+def _walk_newest_first(files: dict[str, str], start: datetime, too_new: datetime) -> set[str]:
+    """What reading every file newest first keeps: entries in [start, too_new)."""
+    import re as _re
+    kept = set()
+    for text in files.values():
+        for slug, when in _re.findall(r"<loc>https://a.com/([^<]+)</loc><lastmod>([^<]+)</lastmod>", text):
+            if start <= datetime.fromisoformat(when) < too_new:
+                kept.add(f"https://a.com/{slug}")
+    return kept
+
+
+@pytest.mark.anyio
+async def test_wordpress_series_found_by_binary_search():
+    """azadi had 154 files: a 2024 month read all files newer than it, ~10 s each. The binary
+    search reads about log2(n) files plus the ones holding the month, with the same links."""
+    from avn_scraper.scraper.discover.archive import ArchiveReader
+    files = _long_wp_series(100, date(2023, 1, 1), 10)  # 2023-01-01 .. 2025-09-27
+    layout = learn_layout("x", _children(*files))
+    fetcher = _FakeFetcher(files)
+    start, end = month_window(date(2024, 6, 1), DHAKA, TODAY)
+    source = Source(id="x", name="X", language="bn", type="regional", homepage="https://a.com/")
+    result = await ArchiveReader(fetcher).month(source, layout, start, end)
+
+    assert {c.url for c in result.candidates} == _walk_newest_first(files, start, end + timedelta(days=30))
+    assert len(fetcher.asked) <= 15  # the walk read 49 (files 100 .. 52)
+    assert result.files == len(set(fetcher.asked))
+    assert not result.undated
+
+
+@pytest.mark.anyio
+async def test_wordpress_binary_search_falls_back_when_a_probe_fails():
+    from avn_scraper.scraper.discover.archive import ArchiveReader
+    files = _long_wp_series(20, date(2024, 1, 1), 10)
+    layout = learn_layout("x", _children(*files))
+    del files["https://a.com/post-sitemap10.xml"]  # the first probe: 404
+    fetcher = _FakeFetcher(files)
+    start, end = month_window(date(2024, 3, 1), DHAKA, TODAY)
+    source = Source(id="x", name="X", language="bn", type="regional", homepage="https://a.com/")
+    result = await ArchiveReader(fetcher).month(source, layout, start, end)
+
+    assert {c.url for c in result.candidates} == _walk_newest_first(files, start, end + timedelta(days=31))
+    assert fetcher.asked[0] == "https://a.com/post-sitemap10.xml"
+    assert fetcher.asked[1] == "https://a.com/post-sitemap20.xml"  # then the walk from the newest
 
 
 # -- days ----------------------------------------------------------------------

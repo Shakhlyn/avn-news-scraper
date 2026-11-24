@@ -315,8 +315,11 @@ avn backfill --status                 # what is done, partial, left to retry
   (`2025-05-01.xml`, `archive_2025-05-01.xml`) or per year (`sitemaps/2025/sitemap-2025-1.xml`).
   The index usually lists only recent files, so the URL pattern is learned from those and
   filled in for the month asked for (`discover/archive.py`). WordPress-style numbered files
-  (`post-sitemap12.xml`) are read newest first by `lastmod`, stopping at the first file older
-  than the month. Homepages, tabs and RSS are not used: they only show recent news.
+  (`post-sitemap12.xml`, numbered oldest first) are found by binary search: a file whose
+  earliest entry is at or after the period's end plus the `lastmod` slack holds nothing for
+  it, so the newest file that can is found in about log2(n) reads. From there files are read
+  backwards, stopping at the first one older than the period. If a probed file fails or is
+  empty, the series is read from the newest file instead. Homepages, tabs and RSS are not used: they only show recent news.
 - **Which entries:** entries of a file named after the month all belong to it. In yearly and
   WordPress files, an entry is kept when its `lastmod` is in the month or up to 31 days after
   (an article edited much later can be missed). The article's own date then decides: one

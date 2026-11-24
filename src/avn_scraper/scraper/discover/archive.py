@@ -148,6 +148,29 @@ def _newest_first(item: tuple[str, datetime | None]) -> tuple[str, int]:
     return _family(item[0]), -int(numbers[-1]) if numbers else -1
 
 
+async def _first_needed(files: list[str], too_new: datetime, read) -> int:
+    """Index in `files` (one WordPress series, newest first) of the first file that may hold
+    entries dated before `too_new`, found by binary search instead of reading every newer file.
+
+    A file whose earliest entry is at or after `too_new` holds only entries the period's filter
+    drops (lastmod is never before publication), and the files newer than it hold later posts
+    still. A probed file whose entries have no dates is returned as is: the caller reads it
+    (cached), finds the series undated and stops. One that can't be read or is empty gives 0:
+    the caller reads from the newest file as before, and the files probed so far are cached."""
+    lo, hi = 0, len(files)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        parsed = await read(files[mid])
+        dates = [e["published_at"] for e in parsed[1] if e["published_at"]] if parsed else []
+        if not dates:
+            return mid if parsed and parsed[1] else 0
+        if min(dates) >= too_new:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
 @dataclass
 class ArchiveResult:
     source_id: str
@@ -230,25 +253,36 @@ class ArchiveReader:
                 add(parsed[1], False)
         if not (layout.daily or layout.monthly or layout.yearly):
             add(layout.entries, False)
-            older: set[str] = set()  # families already read back past the month
-            undated: set[str] = set()  # families whose entries carry no date: nothing to pick by
+            undated = False  # a series whose entries carry no date: nothing to pick by
             dated_any = any(e["published_at"] for e in layout.entries)
-            for loc, lastmod in sorted(layout.undated, key=_newest_first):
-                family = _family(loc)
-                if family in older or family in undated or (lastmod is not None and lastmod < start):
-                    continue  # its newest entry is older than the month, or it has no dates
+            read: set[str] = set()
+
+            async def wp_file(loc: str):
                 parsed = await self._cached(loc)
-                if parsed is None:
-                    continue
-                result.files += 1
-                add(parsed[1], False)
-                dates = [e["published_at"] for e in parsed[1] if e["published_at"]]
-                dated_any = dated_any or bool(dates)
-                if parsed[1] and not dates:
-                    undated.add(family)  # the rest of the series is the same: don't read it
-                elif dates and max(dates) < start:
-                    older.add(family)  # numbered oldest first: the lower numbers are older still
-            result.undated = not dated_any and bool(undated or layout.entries)
+                if parsed is not None:
+                    read.add(loc)
+                return parsed
+
+            series: dict[str, list[str]] = {}
+            for loc, lastmod in sorted(layout.undated, key=_newest_first):
+                if lastmod is None or lastmod >= start:  # else its newest entry is older than the period
+                    series.setdefault(_family(loc), []).append(loc)
+            for files in series.values():  # newest first
+                first = await _first_needed(files, end + slack, wp_file)
+                for loc in files[first:]:
+                    parsed = await wp_file(loc)
+                    if parsed is None:
+                        continue
+                    add(parsed[1], False)
+                    dates = [e["published_at"] for e in parsed[1] if e["published_at"]]
+                    dated_any = dated_any or bool(dates)
+                    if parsed[1] and not dates:
+                        undated = True  # the rest of the series is the same: don't read it
+                        break
+                    if dates and max(dates) < start:
+                        break  # numbered oldest first: the lower numbers are older still
+            result.files += len(read)
+            result.undated = not dated_any and (undated or bool(layout.entries))
         result.candidates = list(found.values())
         return result
 

@@ -660,6 +660,22 @@ either a lost story (read as too old) or old news shown as new.
   runs 10x longer.
 - **Evidence:** 2024-06 backfill on 2026-11-24 (2.5 h of silence; sitemap stage 31 min).
 
+### 9.10 WordPress sitemap series: binary search for the period, then read back
+
+- **Rule:** in a numbered series (oldest first), binary search for the newest file whose
+  earliest entry is before the period's end + slack, then read back to the first file older
+  than the period. A failed or empty probe falls back to reading from the newest file.
+- **Replaces:** reading every file newest first down to the period (9.2's layout, since
+  ticket-019). Same entries kept: the skipped files held only entries the filter drops as
+  too new (lastmod is never before publication).
+- **Why:** the 2024-06 backfill (2026-11-24) spent its whole 31-minute sitemap stage on azadi:
+  154 files at ~10 s each plus the 2-3 s gap, for 3 saved articles. No download starts until
+  every outlet is done (ticket-034), so one slow series holds up the backfill.
+- **Evidence:** live, 2024-06, same links: azadi 154 -> 17 files (~32 -> 4 min, 5,644 links),
+  sonardesh 57 -> 5, dailyadin 33 -> 6, purbokone 33 -> 6 (1,744), amardesh 30 -> 6.
+- **Cost:** probes in the newer part are read only to steer (about log2(n)). A series whose
+  dates are not in file order would be misjudged; WordPress numbers files by post id.
+
 ---
 
 ## 10. Safety against hostile pages
@@ -727,3 +743,4 @@ either a lost story (read as too old) or old news shown as new.
 | 2026-11-23 | BSS `/notice_info/` notices downloaded and saved as news | Skipped as not news | 2.5, 2.9 |
 | 2026-11-23 | Any `<time>` in the `<article>`; written date only near the longest `<h1>`; ISO date fields; guess before URL | Title-matched headline, `<time>`s near it outside cards, Bangla/English written dates, URL day, guess checked | 5.1, 5.6, 5.8 |
 | 2026-11-24 | Backfill silent until the summary | Progress line every 5 min, saved and most left per outlet | 9.9 |
+| 2026-11-24 | WordPress sitemap files read newest first down to the period | Binary search for the period, then read back | 9.10 |
