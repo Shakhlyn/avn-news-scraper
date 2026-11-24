@@ -58,14 +58,18 @@ class Progress:
 
     GROUPS = ("national", "regional")
 
-    def __init__(self, fetcher: Fetcher, every: float, by_id: dict[str, Source] | None = None):
+    def __init__(self, fetcher: Fetcher, every: float, by_id: dict[str, Source] | None = None,
+                 most_left: int = 0):
         self.fetcher = fetcher
         self.every = every
         self.by_id = by_id or {}
+        self.most_left = most_left  # name this many outlets with the most items left (0: none)
         self.started = time.monotonic()
         self.phase = "starting"
         self.done: Counter[str] = Counter()
         self.total: Counter[str] = Counter()
+        self.left: Counter[str] = Counter()  # items left per outlet
+        self.saved: int | None = None  # articles saved so far, when the caller counts them
         self._task: asyncio.Task | None = None
 
     def group(self, source_id: str | None) -> str:
@@ -76,6 +80,7 @@ class Progress:
         self.phase = phase
         self.done = Counter()
         self.total = Counter(self.group(sid) for sid in source_ids)
+        self.left = Counter(sid for sid in source_ids if sid)
 
     async def counted(self, coro, source_id: str | None):
         """Await coro and count it as one finished item of the current phase."""
@@ -83,6 +88,8 @@ class Progress:
             return await coro
         finally:
             self.done[self.group(source_id)] += 1
+            if source_id:
+                self.left[source_id] -= 1
 
     def _requests(self) -> Counter[str]:
         f = self.fetcher
@@ -98,6 +105,10 @@ class Progress:
         groups = [f"{g} {self.done[g]}/{self.total[g]} ({requests[g]:,} requests)"
                   for g in self.GROUPS if self.total[g] or requests[g]]
         parts = [f"{self.phase}: " + ", ".join(groups or ["nothing yet"])]
+        if self.saved is not None:
+            parts.append(f"{self.saved:,} saved")
+        if self.most_left and (top := [(sid, n) for sid, n in self.left.most_common(self.most_left) if n > 0]):
+            parts.append("most left: " + ", ".join(f"{sid} {n:,}" for sid, n in top))
         if f.requests_failed:
             parts.append(f"{f.requests_failed:,} failed")
         if f.stopped_hosts():

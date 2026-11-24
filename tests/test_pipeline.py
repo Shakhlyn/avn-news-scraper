@@ -224,6 +224,26 @@ def test_progress_line_and_periodic_log(caplog):
     assert sum("national 1/2" in r.message for r in caplog.records) >= 2
 
 
+def test_progress_names_outlets_with_most_left_and_saved():
+    from types import SimpleNamespace
+    from avn_scraper.scraper.pipeline import Progress
+
+    fetcher = SimpleNamespace(requests_failed=0, stopped_hosts=dict, requests_by_host=dict,
+                              source_for=lambda h: None)
+
+    async def go():
+        async with Progress(fetcher, every=0, most_left=2) as p:
+            p.start_phase("2024-06 articles downloaded", ["pa"] * 1500 + ["bb"] * 3 + ["ds"] * 2 + ["x"])
+            p.saved = 4
+            await p.counted(asyncio.sleep(0), "pa")
+            await p.counted(asyncio.sleep(0), "x")
+            return p.line()
+
+    line = asyncio.run(go())
+    assert line.startswith("progress: 2024-06 articles downloaded: national 2/1506 (0 requests); "
+                           "4 saved; most left: pa 1,499, bb 3; 0m0")
+
+
 def test_progress_off_when_zero():
     from types import SimpleNamespace
     from avn_scraper.scraper.pipeline import Progress

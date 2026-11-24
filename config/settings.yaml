@@ -127,6 +127,10 @@ backfill:
   # or skip them.
   untitled: download      # download | skip
   pause_poll_seconds: 30  # how often a paused backfill checks if the daily scrape ended
+  # A backfill logs a progress line this often, in seconds: outlets whose sitemaps are read,
+  # then articles downloaded out of the total, saved so far, and the outlets with the most
+  # left. A month takes hours and the terminal is otherwise quiet. 0 turns it off.
+  progress_seconds: 300
 
 # Keep the auto-discovered feed/sitemap URLs this many days before re-discovering.
 endpoint_cache_days: 7

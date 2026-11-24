@@ -1,5 +1,6 @@
 """Backfill of past months from archive sitemaps (avn backfill)."""
 
+import logging
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
@@ -207,13 +208,18 @@ async def test_backfill_month_end_to_end(tmp_path, cfg, database):
 
 
 @pytest.mark.anyio
-async def test_backfill_untitled_skip_and_dry_run(tmp_path, cfg, database):
+async def test_backfill_untitled_skip_and_dry_run(tmp_path, cfg, database, caplog):
     config = make_config(tmp_path, cfg.keywords, untitled="skip")
     requests: Counter = Counter()
     opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))], dry_run=True)
-    [result] = await run_backfill(config, opts, transport=make_archive_site(requests),
-                                  gate=RunGate(tmp_path / ".run.lock"))
+    with caplog.at_level(logging.INFO, logger="avn_scraper.scraper.backfill"):
+        [result] = await run_backfill(config, opts, transport=make_archive_site(requests),
+                                      gate=RunGate(tmp_path / ".run.lock"))
     assert [r["title"] for r in result.saved] == [BORDER]
+    # The terminal gets the daily run's progress line, with what is saved and left.
+    [done] = [r.message for r in caplog.records if r.message.startswith("download done:")]
+    assert done.startswith("download done: 2025-05 articles downloaded: national 1/1 (")
+    assert "; 1 saved; " in done and "most left" not in done
     assert requests["/bangladesh/k3j9x2"] == 0
     storage = await PostgresStorage.open(tmp_path)
     try:

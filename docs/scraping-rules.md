@@ -341,6 +341,11 @@ avn backfill --status                 # what is done, partial, left to retry
   then the usual 12-hour cooldown. Slow-down on each block, `Retry-After` and the Chrome
   fingerprint apply as in the daily run. Each period is one run in the block log
   (`<time>_backfill.jsonl`).
+- **Progress:** a backfill logs the daily run's progress line every
+  `backfill.progress_seconds` (300 s): `2024-06 sitemaps read (outlets)` and then
+  `2024-06 articles downloaded`, done out of the total per group with requests sent, articles
+  saved, failed attempts, sites stopped, the 3 outlets with the most left and time taken. Each
+  period ends with a `download done:` line. `--status` shows a period only once it ends.
 - **Next to the daily run:** a backfill has its own lock (`data/.backfill.lock`, one at a time).
   While the daily scrape or `avn run` holds the run lock it pauses, so the two never hit a
   site together. Backfill runs are saved in `runs` with `stats.backfill`, and never count as

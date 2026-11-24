@@ -647,6 +647,19 @@ either a lost story (read as too old) or old news shown as new.
   period can be picked. Reading the whole series would be hundreds of requests for nothing.
 - **Evidence:** d80bfa3.
 
+### 9.9 A backfill logs a progress line every 5 min, with what is left per outlet
+
+- **Rule:** the daily run's progress line (8.5) every `backfill.progress_seconds` (300):
+  outlets whose sitemaps are read, then articles downloaded out of the total, saved so far,
+  and the 3 outlets with the most left; a `download done:` line at the end of each period.
+- **Why:** a month's backfill takes hours and printed nothing but warnings until the summary,
+  so the only way to see progress was to query Postgres (`backfill_progress` is written only
+  when a period ends). One outlet (Prothom Alo, ~3,900 untitled links in 2024-06) sets the
+  finish time, so the per-outlet count is what tells how long is left.
+- **Cost:** one log line per 5 min. Slower than the daily run's 60 s on purpose: a backfill
+  runs 10x longer.
+- **Evidence:** 2024-06 backfill on 2026-11-24 (2.5 h of silence; sitemap stage 31 min).
+
 ---
 
 ## 10. Safety against hostile pages
@@ -713,3 +726,4 @@ either a lost story (read as too old) or old news shown as new.
 | 2026-11-23 | Menu/footer tab links downloaded as articles | Dropped before probes and download | 2.4, 2.8 |
 | 2026-11-23 | BSS `/notice_info/` notices downloaded and saved as news | Skipped as not news | 2.5, 2.9 |
 | 2026-11-23 | Any `<time>` in the `<article>`; written date only near the longest `<h1>`; ISO date fields; guess before URL | Title-matched headline, `<time>`s near it outside cards, Bangla/English written dates, URL day, guess checked | 5.1, 5.6, 5.8 |
+| 2026-11-24 | Backfill silent until the summary | Progress line every 5 min, saved and most left per outlet | 9.9 |

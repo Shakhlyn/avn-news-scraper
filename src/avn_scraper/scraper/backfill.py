@@ -33,7 +33,8 @@ from .discover.archive import ArchiveLayout, ArchiveReader, ArchiveResult, disco
 from .export import export_all
 from .fetch import Fetcher
 from .lock import is_locked
-from .pipeline import _PERMANENT_FAILURES, Judge, _fetch_one, _save, _write_run_log, as_downloaded, by_host_turns
+from .pipeline import (_PERMANENT_FAILURES, Judge, Progress, _fetch_one, _save, _write_run_log, as_downloaded,
+                       by_host_turns)
 from .storage import PostgresStorage, Storage
 from .geo import about_bangladesh
 from .urls import article_id, host_of, international_section, off_topic_section, slug_text
@@ -333,8 +334,10 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
     per: dict[str, Counter] = {s.id: Counter() for s in sources}
     info: dict[str, dict[str, Any]] = {}
 
+    every = float((cfg.settings.get("backfill") or {}).get("progress_seconds", 300))
     async with Fetcher(_http_settings(cfg.settings, cfg.sources), transport=transport, sources=cfg.sources,
-                       cooldown_path=cfg.host_blocks_path, block_log=block_log) as fetcher:
+                       cooldown_path=cfg.host_blocks_path, block_log=block_log) as fetcher, \
+            Progress(fetcher, every, by_id, most_left=3) as progress:
         reader.use(fetcher)
 
         async def discover(src: Source) -> tuple[Source, ArchiveResult]:
@@ -355,7 +358,8 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
                 log.warning("archive discovery failed for %s: %r", src.id, exc)
                 return src, ArchiveResult(src.id, error=repr(exc))
 
-        found = await asyncio.gather(*(discover(s) for s in sources))
+        progress.start_phase(f"{period.label} sitemaps read (outlets)", [s.id for s in sources])
+        found = await asyncio.gather(*(progress.counted(discover(s), s.id) for s in sources))
         candidates: dict[str, Candidate] = {}
         for src, arch in found:
             info[src.id].update(files=arch.files, missing_files=arch.missing, error=arch.error)
@@ -377,7 +381,9 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
             await gate.wait()
             return await _fetch_one(fetcher, c)
 
-        downloads = as_downloaded([fetch(c) for c in by_host_turns(selected)])
+        progress.start_phase(f"{period.label} articles downloaded", [c.source_id for c in selected])
+        progress.saved = 0
+        downloads = as_downloaded([progress.counted(fetch(c), c.source_id) for c in by_host_turns(selected)])
         try:
             async for c, html, ex in downloads:
                 counts = per[c.source_id]
@@ -394,6 +400,7 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
                     judge.saved_ids.add(verdict.record["id"])
                     counts["saved"] += 1
                     result.saved.append(verdict.record)
+                    progress.saved = len(result.saved)
                 if len(seen) >= 100 and not opts.dry_run:
                     await storage.mark_seen(seen)
                     seen = []
@@ -401,6 +408,7 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
             await downloads.aclose()
             if seen and not opts.dry_run:
                 await storage.mark_seen(seen)
+        log.info("%s", progress.line().replace("progress:", "download done:"))
         ours = {host_of(src.homepage) for src in sources}
         result.stopped = {h: why for h, why in fetcher.stopped_hosts().items() if host_of(f"https://{h}") in ours}
         http_stats = dict(fetcher.stats)
