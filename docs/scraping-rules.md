@@ -85,7 +85,8 @@ Each tab (and the print edition) is read page by page, following its "next page"
    the top, because local sites often pin older stories above the newest. Links also on the
    homepage ("latest" / "most read" widgets) are not sampled. Probed articles are not
    downloaded again: an old one keeps only its date (its page is dropped at once and the link
-   filtered out), the rest go on to classification. Once the links are filtered, the probed
+   filtered out) and is remembered in `seen_urls` as `old`, so later runs don't download it
+   again; the rest go on to classification. A run counts them as `probed_old_remembered`. Once the links are filtered, the probed
    page of every link that won't be downloaded (known, off-topic, foreign) is dropped too.
 2. **Previous run reached**: at least half of the page's links were already seen by an
    earlier run (`data/cache/listing_seen.json`), kept 4 days. Since the job runs every

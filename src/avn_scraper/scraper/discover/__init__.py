@@ -18,3 +18,6 @@ class Candidate:
     # (html, Extracted) when discovery already downloaded the article (date probe), so the
     # pipeline does not download it again.
     prefetched: tuple[str, Any] | None = field(default=None, repr=False, compare=False)
+    # The date probe downloaded the article and its own date is before the window: the
+    # daily run remembers the link as "old" so it is not downloaded again tomorrow.
+    probed_old: bool = False

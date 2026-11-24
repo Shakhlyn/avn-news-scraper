@@ -295,6 +295,7 @@ async def probe_past_window(fetcher: Fetcher, items: list[Candidate], cutoff: da
             # Keeping the page held every old probed article in memory for the whole run.
             c.published_at = published.astimezone(timezone.utc)
             c.prefetched = None
+            c.probed_old = True
         verdicts.append(old)
     return bool(verdicts) and len(verdicts) >= min(2, len(picked)) and all(verdicts)
 

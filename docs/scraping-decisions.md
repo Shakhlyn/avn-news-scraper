@@ -195,6 +195,12 @@ The guiding priorities, in order, when two rules pull against each other:
 - **Evidence:** d80bfa3.
 - **Changed 2026-11-23 (8.7):** a probe keeps the page only for a link that will be
   downloaded; an old article keeps just its date.
+- **Changed 2026-11-24:** a probed article found old is also written to `seen_urls` as
+  `old`. Before, it was dropped by the window filter ahead of the seen check and never
+  recorded, so the next run listed it again with no date and downloaded it in full: 1,615 of
+  the 2026-11-24 run's 4,877 too-old downloads had been probed the day before. Only the
+  probe's date counts (read from the article, as a download would); a date from a listing,
+  feed or sitemap still only skips the link for that run. **Evidence:** ticket-042.
 
 ### 3.3 Regional tabs: at most 3 pages; national tabs up to 20
 

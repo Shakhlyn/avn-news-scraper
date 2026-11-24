@@ -151,9 +151,16 @@ def _merge(candidates: list[Candidate]) -> dict[str, Candidate]:
             m.summary = c.summary
         m.published_at = m.published_at or c.published_at
         m.prefetched = m.prefetched or c.prefetched
+        m.probed_old = m.probed_old or c.probed_old
         if m.source_id.startswith("web:") and not c.source_id.startswith("web:"):
             m.source_id = c.source_id
     return merged
+
+
+def _probed_old_rows(merged: dict[str, Candidate], fresh: dict[str, Candidate]) -> list[tuple[str, str, str]]:
+    """seen_urls rows for links left out as too old whose date the probe read from the article
+    itself. A date from a listing, feed or sitemap is not proof enough to skip a link forever."""
+    return [(k, c.url, "old") for k, c in merged.items() if c.probed_old and k not in fresh]
 
 
 def _drop_unused_pages(candidates: list[Candidate], selected: list[Candidate]) -> None:
@@ -534,6 +541,10 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
             del merged[k]
         stats["foreign_skipped"] = len(foreign)
         fresh = {k: c for k, c in merged.items() if not c.published_at or c.published_at >= cutoff}
+        # Links the date probe already downloaded and found old: remembered like a downloaded
+        # too-old article, or the next run collects and downloads them once more.
+        probed_old = _probed_old_rows(merged, fresh)
+        stats["probed_old_remembered"] = len(probed_old)
         known = await storage.known_ids(fresh.keys())
         new = {k: c for k, c in fresh.items() if k not in known}
         stats["new_candidates"] = len(new)
@@ -555,7 +566,7 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
         judge = Judge(classifier=classifier, storage=storage, tz=tz, run_id=run_id, by_id=by_id,
                       recent=await storage.recent_titles(days=3), window_from=cutoff)
         saved: list[dict[str, Any]] = []
-        seen_rows: list[tuple[str, str, str]] = []
+        seen_rows: list[tuple[str, str, str]] = probed_old
         outcome: Counter[str] = Counter()
         failed: list[dict[str, str]] = []
         by_category: Counter[str] = Counter()

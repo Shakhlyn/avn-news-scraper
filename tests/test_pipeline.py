@@ -407,3 +407,47 @@ def test_by_host_turns_takes_one_link_per_site_in_turn():
     out = [c.url for c in by_host_turns([Candidate(url=u, source_id="x") for u in urls])]
     assert out == ["https://a.com/0", "https://www.b.com/1", "https://c.com/0",
                    "https://a.com/1", "https://c.com/1", "https://a.com/2"]
+
+
+OLD = "2026-01-05T10:00:00+06:00"
+OLD_ARTICLE = f"""<html><head><meta property="article:published_time" content="{OLD}"></head><body><article>
+<h1>পুরোনো স্থানীয় খবরের শিরোনাম</h1><p>{"পুরোনো খবর। " * 40}</p></article></body></html>"""
+LOCAL_HOME = """<html><body><nav class="menu"><a href="/local">স্থানীয়</a></nav></body></html>"""
+LOCAL_TAB = """<html><body><div>
+<a href="/news/1">স্থানীয় খবরের শিরোনাম নম্বর এক</a>
+<a href="/news/2">স্থানীয় খবরের শিরোনাম নম্বর দুই</a>
+<a href="/news/3">স্থানীয় খবরের শিরোনাম নম্বর তিন</a>
+</div></body></html>"""
+
+
+@pytest.mark.anyio
+async def test_old_articles_found_by_the_date_probe_are_not_downloaded_again(tmp_path, cfg, database):
+    """The probe downloads an undated tab's last articles to read their dates. Old ones are left
+    out before the seen check, so they must be remembered there, or every later run that lists
+    them downloads them once more."""
+    config = make_config(tmp_path, cfg.keywords)
+    config.sources[0] = Source(id="local", name="Local", language="bn", type="regional", homepage=SITE + "/")
+    pages = {"/": LOCAL_HOME, "/local": LOCAL_TAB} | {f"/news/{i}": OLD_ARTICLE for i in (1, 2, 3)}
+    requests: Counter = Counter()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = request.url.raw_path.decode()
+        requests[key] += 1
+        html = pages.get(key)
+        if html is None:
+            return httpx.Response(404, stream=_Stream(b"no"))
+        return httpx.Response(200, stream=_Stream(html.encode()), headers={"Content-Type": "text/html"})
+
+    first = await run_pipeline(config, RunOptions(), transport=httpx.MockTransport(handler))
+    assert all(requests[f"/news/{i}"] == 1 for i in (1, 2, 3))  # probed once each
+
+    storage = await PostgresStorage.open(tmp_path)
+    seen = await storage.query_df("SELECT url, status FROM seen_urls ORDER BY url")
+    await storage.close()
+    assert seen.to_dict("records") == [{"url": f"{SITE}/news/{i}", "status": "old"} for i in (1, 2, 3)]
+
+    requests.clear()
+    second = await run_pipeline(config, RunOptions(), transport=httpx.MockTransport(handler))
+    assert not any(requests[f"/news/{i}"] for i in (1, 2, 3))
+    assert second.stats["selected_for_fetch"] == 0
+    assert first.stats["probed_old_remembered"] == 3 and first.stats["selected_for_fetch"] == 0
