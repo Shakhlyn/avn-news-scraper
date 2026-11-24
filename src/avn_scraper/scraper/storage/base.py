@@ -35,6 +35,11 @@ class Storage(ABC):
         """[(article_id, story_cluster_id, title)] for articles published in [start, end)."""
 
     @abstractmethod
+    async def article_urls_published(self, source_ids: Iterable[str], start: datetime,
+                                     end: datetime) -> list[tuple[str, str]]:
+        """[(source_id, url)] for the outlets' articles published in [start, end)."""
+
+    @abstractmethod
     async def backfill_progress(self, periods: Iterable[Any] | None = None,
                                 exact: bool = False) -> list[dict[str, Any]]:
         """Rows of backfill_progress: all, those overlapping the given periods (objects with

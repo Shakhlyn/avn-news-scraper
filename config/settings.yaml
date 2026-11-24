@@ -82,6 +82,29 @@ sections:
   regional_budget_minutes: 5
   date_probe: 3        # regional outlets: a tab page without dates is judged by its last 3 articles (0 = off)
 
+# Outlets marked id_order: true in sources.yaml number articles in publishing order. Their floor is
+# the highest id among their articles published lookback_days to margin_days before the window;
+# undated links numbered below it are old: not downloaded, and a tab stops at a page that is all
+# below it. No such article = no floor = nothing skipped. See docs/scraping-rules.md.
+id_order:
+  enabled: true
+  margin_days: 2
+  lookback_days: 14
+
+# WordPress outlets (the homepage advertises the REST API): the site's own post list gives the dates
+# of its newest posts, back past the window start, in per_page posts per request (at most
+# max_pages requests). Used only when the list is complete and at least half of its
+# homepage_sample newest posts are on the homepage; then undated tab links not on it are old (no
+# download) and tab pages are judged by it instead of date probes. A refusal (robots, 401/403/429,
+# challenge, not a list) means no list for that outlet for recheck_days (data/cache/wp_api.json).
+# wp_list: false on an outlet in sources.yaml turns it off there. See docs/scraping-rules.md.
+wp_list:
+  enabled: true
+  per_page: 50
+  max_pages: 4
+  homepage_sample: 10
+  recheck_days: 30
+
 # Backfill of past months (`avn backfill 2025-05`). Old articles come from the outlets'
 # archive sitemaps. A backfill runs for hours, so each site is read more slowly than in
 # the daily run; the block breaker and cooldown above still apply. It waits while the

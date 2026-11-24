@@ -16,6 +16,14 @@
 # <link rel="alternate"> tags and robots.txt "Sitemap:" lines, and cached.
 # Run `avn check-sources` to see what works for each outlet.
 #
+#   id_order:  true when the outlet numbers articles in publishing order (/news/966343): links
+#              numbered below its recent articles are old and not downloaded (settings.yaml ->
+#              id_order). Set only after checking our stored articles (scraping-rules.md);
+#              every other outlet is read the usual way.
+#
+#   wp_list:   false to stop reading a WordPress outlet's own post list for dates
+#              (settings.yaml -> wp_list). On by default; only used where it can be trusted.
+#
 #   fetch:     plain (default) | impersonate. impersonate fetches with a Chrome TLS
 #              fingerprint (curl_cffi) and slower pacing, for outlets whose Cloudflare
 #              challenges Python clients but lets browsers through. See settings.yaml -> http.
@@ -30,19 +38,19 @@
 sources:
   # ---------- Bangla national dailies ----------
   - {id: prothomalo, name: Prothom Alo, language: bn, type: national, homepage: "https://www.prothomalo.com/"}
-  - {id: jugantor, name: Jugantor, language: bn, type: national, homepage: "https://www.jugantor.com/"}
-  - {id: samakal, name: Samakal, language: bn, type: national, homepage: "https://samakal.com/"}
+  - {id: jugantor, name: Jugantor, language: bn, type: national, homepage: "https://www.jugantor.com/", id_order: true}
+  - {id: samakal, name: Samakal, language: bn, type: national, homepage: "https://samakal.com/", id_order: true}
   - {id: kalerkantho, name: Kaler Kantho, language: bn, type: national, homepage: "https://www.kalerkantho.com/", fetch: impersonate}  # Cloudflare challenge; some inner pages challenge even Chrome TLS (2026-11)
-  - {id: ittefaq, name: Ittefaq, language: bn, type: national, homepage: "https://www.ittefaq.com.bd/"}
-  - {id: bdpratidin, name: Bangladesh Pratidin, language: bn, type: national, homepage: "https://www.bd-pratidin.com/", fetch: impersonate}  # Cloudflare challenge on Python TLS fingerprint (2026-11)
-  - {id: janakantha, name: Janakantha, language: bn, type: national, homepage: "https://www.dailyjanakantha.com/"}
+  - {id: ittefaq, name: Ittefaq, language: bn, type: national, homepage: "https://www.ittefaq.com.bd/", id_order: true}
+  - {id: bdpratidin, name: Bangladesh Pratidin, language: bn, type: national, homepage: "https://www.bd-pratidin.com/", fetch: impersonate, id_order: true}  # Cloudflare challenge on Python TLS fingerprint (2026-11)
+  - {id: janakantha, name: Janakantha, language: bn, type: national, homepage: "https://www.dailyjanakantha.com/", id_order: true}
   - {id: nayadiganta, name: Naya Diganta, language: bn, type: national, homepage: "https://dailynayadiganta.com/"}
-  - {id: manabzamin, name: Manab Zamin, language: bn, type: national, homepage: "https://mzamin.com/"}
-  - {id: deshrupantor, name: Desh Rupantor, language: bn, type: national, homepage: "https://www.deshrupantor.com/"}
-  - {id: inqilab, name: Daily Inqilab, language: bn, type: national, homepage: "https://dailyinqilab.com/"}
+  - {id: manabzamin, name: Manab Zamin, language: bn, type: national, homepage: "https://mzamin.com/", id_order: true}
+  - {id: deshrupantor, name: Desh Rupantor, language: bn, type: national, homepage: "https://www.deshrupantor.com/", id_order: true}
+  - {id: inqilab, name: Daily Inqilab, language: bn, type: national, homepage: "https://dailyinqilab.com/", id_order: true}
   - {id: bonikbarta, name: Bonik Barta, language: bn, type: national, homepage: "https://bonikbarta.com/"}
   - {id: ajkerpatrika, name: Ajker Patrika, language: bn, type: national, homepage: "https://www.ajkerpatrika.com/"}
-  - {id: dainikbangla, name: Dainik Bangla, language: bn, type: national, homepage: "https://www.dainikbangla.com.bd/"}
+  - {id: dainikbangla, name: Dainik Bangla, language: bn, type: national, homepage: "https://www.dainikbangla.com.bd/", id_order: true}
   - {id: amardesh, name: Amar Desh, language: bn, type: national, homepage: "https://www.dailyamardesh.com/"}
   - {id: kalbela, name: Kalbela, language: bn, type: national, homepage: "https://www.kalbela.com/", fetch: impersonate}  # Cloudflare challenge on Python TLS fingerprint (2026-11)
   - {id: jaijaidin, name: Jai Jai Din, language: bn, type: national, homepage: "https://www.jaijaidinbd.com/", enabled: false}  # redirect loop even with a Chrome fingerprint (2026-11)
@@ -52,9 +60,9 @@ sources:
 
   # ---------- Bangla online portals ----------
   - {id: bdnews24_bn, name: bdnews24.com Bangla, language: bn, type: online, homepage: "https://bangla.bdnews24.com/"}
-  - {id: banglanews24, name: Banglanews24, language: bn, type: online, homepage: "https://www.banglanews24.com/"}  # 403 in 2026-10, open again 2026-11
-  - {id: banglatribune, name: Bangla Tribune, language: bn, type: online, homepage: "https://www.banglatribune.com/"}
-  - {id: dhakapost, name: Dhaka Post, language: bn, type: online, homepage: "https://www.dhakapost.com/", feeds: ["https://www.dhakapost.com/rss/rss.xml"]}
+  - {id: banglanews24, name: Banglanews24, language: bn, type: online, homepage: "https://www.banglanews24.com/", id_order: true}  # 403 in 2026-10, open again 2026-11
+  - {id: banglatribune, name: Bangla Tribune, language: bn, type: online, homepage: "https://www.banglatribune.com/", id_order: true}
+  - {id: dhakapost, name: Dhaka Post, language: bn, type: online, homepage: "https://www.dhakapost.com/", feeds: ["https://www.dhakapost.com/rss/rss.xml"], id_order: true}
   - {id: jagonews24, name: Jago News 24, language: bn, type: online, homepage: "https://www.jagonews24.com/", fetch: impersonate}  # Cloudflare challenge on Python TLS fingerprint (2026-11)
   - {id: risingbd, name: Risingbd, language: bn, type: online, homepage: "https://www.risingbd.com/", fetch: impersonate}  # Cloudflare challenge on Python TLS fingerprint (2026-11)
   - {id: bangla_tribune_dt, name: Dhaka Tribune Bangla, language: bn, type: online, homepage: "https://bangla.dhakatribune.com/"}
@@ -63,15 +71,15 @@ sources:
   # ---------- TV channel news portals ----------
   - {id: somoytv, name: Somoy TV, language: bn, type: tv, homepage: "https://www.somoynews.tv/", enabled: false}  # JavaScript bot check, needs a real browser (2026-11)
   - {id: jamunatv, name: Jamuna TV, language: bn, type: tv, homepage: "https://jamuna.tv/"}  # 403 in 2026-10, open again 2026-11
-  - {id: channel24, name: Channel 24, language: bn, type: tv, homepage: "https://www.channel24bd.tv/"}
-  - {id: independenttv, name: Independent TV, language: bn, type: tv, homepage: "https://www.itvbd.com/"}
-  - {id: ekattortv, name: Ekattor TV, language: bn, type: tv, homepage: "https://ekattor.tv/"}
+  - {id: channel24, name: Channel 24, language: bn, type: tv, homepage: "https://www.channel24bd.tv/", id_order: true}
+  - {id: independenttv, name: Independent TV, language: bn, type: tv, homepage: "https://www.itvbd.com/", id_order: true}
+  - {id: ekattortv, name: Ekattor TV, language: bn, type: tv, homepage: "https://ekattor.tv/", id_order: true}
   - {id: dbcnews, name: DBC News, language: bn, type: tv, homepage: "https://dbcnews.tv/"}
-  - {id: ntv, name: NTV, language: bn, type: tv, homepage: "https://www.ntvbd.com/"}
-  - {id: rtv, name: RTV, language: bn, type: tv, homepage: "https://www.rtvonline.com/"}
+  - {id: ntv, name: NTV, language: bn, type: tv, homepage: "https://www.ntvbd.com/", id_order: true}
+  - {id: rtv, name: RTV, language: bn, type: tv, homepage: "https://www.rtvonline.com/", id_order: true}
   - {id: channeli, name: Channel i, language: bn, type: tv, homepage: "https://www.channelionline.com/"}
   - {id: ekhontv, name: Ekhon TV, language: bn, type: tv, homepage: "https://www.ekhon.tv/"}
-  - {id: atnnews, name: ATN News, language: bn, type: tv, homepage: "https://www.atnnewstv.com/"}
+  - {id: atnnews, name: ATN News, language: bn, type: tv, homepage: "https://www.atnnewstv.com/", id_order: true}
 
   # ---------- English ----------
   - {id: dailystar, name: The Daily Star, language: en, type: national, homepage: "https://www.thedailystar.net/"}
@@ -80,7 +88,7 @@ sources:
   - {id: newage, name: New Age, language: en, type: national, homepage: "https://www.newagebd.net/"}
   - {id: financialexpress, name: The Financial Express, language: en, type: national, homepage: "https://thefinancialexpress.com.bd/"}
   - {id: dailysun, name: Daily Sun, language: en, type: national, homepage: "https://www.daily-sun.com/", fetch: impersonate}  # homepage open, inner pages Cloudflare-challenged (2026-11)
-  - {id: observerbd, name: Daily Observer, language: en, type: national, homepage: "https://www.observerbd.com/"}
+  - {id: observerbd, name: Daily Observer, language: en, type: national, homepage: "https://www.observerbd.com/", id_order: true}
   - {id: newnation, name: The New Nation, language: en, type: national, homepage: "https://thedailynewnation.com/"}
   - {id: prothomalo_en, name: Prothom Alo English, language: en, type: national, homepage: "https://en.prothomalo.com/"}
   - {id: bdnews24_en, name: bdnews24.com, language: en, type: online, homepage: "https://bdnews24.com/"}
@@ -90,7 +98,7 @@ sources:
   # ---------- Regional / local ----------
   - {id: azadi, name: Dainik Azadi, language: bn, type: regional, district: Chattogram, homepage: "https://dainikazadi.net/"}
   - {id: purbokone, name: Dainik Purbokone, language: bn, type: regional, district: Chattogram, homepage: "https://dainikpurbokone.net/"}
-  - {id: karatoa, name: Dainik Karatoa, language: bn, type: regional, district: Bogura, homepage: "https://www.dailykaratoa.com/"}
+  - {id: karatoa, name: Dainik Karatoa, language: bn, type: regional, district: Bogura, homepage: "https://www.dailykaratoa.com/", id_order: true}
   - {id: gramerkagoj, name: Gramer Kagoj, language: bn, type: regional, district: Jashore, homepage: "https://www.gramerkagoj.com/"}
   - {id: purbanchal, name: Dainik Purbanchal, language: bn, type: regional, district: Khulna, homepage: "https://www.purbanchal.com/"}
   - {id: sylheterdak, name: Sylheter Dak, language: bn, type: regional, district: Sylhet, homepage: "https://sylheterdak.com.bd/"}
@@ -209,7 +217,7 @@ sources:
   - {id: bograsangbad, name: "Bogra Sangbad", language: bn, type: regional, district: Bogura, homepage: "https://bograsangbad.com/"}
   - {id: bogratimes, name: "Bogra Times", language: bn, type: regional, district: Bogura, homepage: "https://dailybogratimes.com/"}
   - {id: boguralive, name: "Bogura Live", language: bn, type: regional, district: Bogura, homepage: "https://boguralive.com/"}
-  - {id: ichamotinews, name: "Ichamoti News", language: bn, type: regional, district: Bogura, homepage: "https://ichamotinews.com/"}
+  - {id: ichamotinews, name: "Ichamoti News", language: bn, type: regional, district: Bogura, homepage: "https://ichamotinews.com/", id_order: true}
   - {id: gourbangla, name: "Dainik Gour Bangla", language: bn, type: regional, district: Chapainawabganj, homepage: "https://gourbangla.com/"}
   - {id: chapaidarpon, name: "Chapai Darpon", language: bn, type: regional, district: Chapainawabganj, homepage: "https://www.chapaidarpon.com/"}
   - {id: chapainawabganjnews, name: "Chapainawabganj News", language: bn, type: regional, district: Chapainawabganj, homepage: "http://www.chapainawabganjnews.com/"}
@@ -248,7 +256,7 @@ sources:
   - {id: sunamganjersomoy, name: "Dainik Sunamganjer Somoy", language: bn, type: regional, district: Sunamganj, homepage: "https://sunamganjersomoy.com/"}
   - {id: sunamganjbarta, name: "Sunamganj Barta", language: bn, type: regional, district: Sunamganj, homepage: "https://sunamganjbarta.com/"}
   - {id: shyamalsylhet, name: "Dainik Shyamal Sylhet", language: bn, type: regional, district: Sylhet, homepage: "https://www.shyamalsylhet.net/"}
-  - {id: dailyjalalabad, name: "Dainik Jalalabad", language: bn, type: regional, district: Sylhet, homepage: "https://dailyjalalabad.com/"}
+  - {id: dailyjalalabad, name: "Dainik Jalalabad", language: bn, type: regional, district: Sylhet, homepage: "https://dailyjalalabad.com/", id_order: true}
   - {id: shubhoprotidin, name: "Shubho Protidin", language: bn, type: regional, district: Sylhet, homepage: "https://shubhoprotidin24.com/"}
   - {id: sylhetview24, name: "Sylhet View 24", language: bn, type: regional, district: Sylhet, homepage: "https://www.sylhetview24.news/"}
   - {id: euttorpurbo, name: "Uttorpurbo (e-paper)", language: bn, type: regional, district: Sylhet, homepage: "https://euttorpurbo.com/"}

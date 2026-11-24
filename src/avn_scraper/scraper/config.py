@@ -40,6 +40,8 @@ class Source:
     auto_sections: bool = True
     fetch: str = "plain"  # "impersonate": Chrome TLS fingerprint, for bot-protected outlets
     enabled: bool = True
+    wp_list: bool = True  # WordPress outlets: dates from the site's own post list (wplist.py); false = off
+    id_order: bool = False  # article ids rise with the publish date: old links skipped by id (idorder.py)
 
 
 @dataclass

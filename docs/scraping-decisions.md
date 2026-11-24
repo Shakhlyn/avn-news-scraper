@@ -181,6 +181,8 @@ The guiding priorities, in order, when two rules pull against each other:
   already seen) reads exactly as deep as needed.
 - **Cost:** the first run has no memory and reads tabs without dates to the cap.
 - **Evidence:** d8134fb, 1c7b217. Memory length of 4 days: user's call (ticket-025).
+- **Changed 2026-11-24:** two more stops: a page all below an `id_order` outlet's id floor
+  (4.5), and a page with no post from the window on a trusted WordPress post list (4.6).
 
 ### 3.2 Regional tabs without dates: probe the last 3 articles on the page
 
@@ -250,6 +252,35 @@ The guiding priorities, in order, when two rules pull against each other:
 
 - **Why / problem before:** Channel 24 is a JavaScript-only site; the HTML has no article text.
 - **Evidence:** 8d9eb78 (`scraper/adapters.py`).
+
+### 4.5 `id_order` outlets: links numbered below the floor are old, no download
+
+- **Rule:** see rules doc, "Old links told by their number id". Only checked outlets; the
+  skip is not written to `seen_urls`; tabs also stop at a page all below the floor.
+- **Why / problem before:** national tabs have no dates and no date probe, so on 2026-11-24 the
+  first run with an empty paging memory read inqilab 124 tab pages and downloaded 1,109 old
+  articles (560xxx-929xxx; that day's stories were 966xxx), which alone set the run at 52 min.
+- **Cost:** none in requests. A wrong floor would hide a story for one run, so outlets are
+  marked only after the rule was simulated on every stored article (0 wrongly skipped), with a
+  2-day margin, and the skip is never remembered.
+- **Measured:** on a normal night the memory and `seen_urls` already keep these outlets small
+  (2026-11-24 09:03, without it: inqilab 26 requests, ntv 25; dry run with it: 22 and 20). The
+  saving is after a backlog: a first run, the PC off for more than the memory's 4 days, a site
+  back from a block, a new outlet. **Evidence:** ticket-043.
+
+### 4.6 WordPress outlets: dates from the site's own post list
+
+- **Rule:** see rules doc, "Dates from a WordPress outlet's own post list".
+- **Why / problem before:** 93 of 211 outlets run WordPress, mostly regional papers whose tabs
+  show no dates: each link (and each date probe) was a full download. Of all 32,911 too-old
+  downloads by 2026-11-24, 13,755 (42%) were on WordPress outlets (sirajganjprotidin 2,528,
+  bholanews 1,153). The post list gives 50 dates per request.
+- **Guards:** trusted only when complete and its newest posts are on the homepage (else it may be
+  a different post type than the tabs show); only links shaped like its posts are dropped; first
+  refusal = no list for 30 days, never retried around; `/wp/v2/posts` only, never `users` or
+  other endpoints; through `Fetcher` (robots.txt, pacing, breaker, block log). Firewalls
+  watch `/wp-json/` more closely than pages: that is why one refusal turns it off.
+- **Cost:** 1-4 requests per WordPress outlet per run. **Evidence:** ticket-044.
 
 ---
 

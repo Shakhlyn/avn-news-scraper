@@ -149,6 +149,13 @@ class PostgresStorage(Storage):
                        "AND published_at < %s", (start, end))
         return [(r["id"], r["story_cluster_id"], r["title"]) for r in rows]
 
+    async def article_urls_published(self, source_ids: Iterable[str], start: datetime,
+                                     end: datetime) -> list[tuple[str, str]]:
+        rows = await fetch_all(
+            self.conn, "SELECT source_id, url FROM articles WHERE source_id = ANY(%s) "
+                       "AND published_at >= %s AND published_at < %s", (list(source_ids), start, end))
+        return [(r["source_id"], r["url"]) for r in rows]
+
     async def backfill_progress(self, periods: Iterable[Any] | None = None,
                                 exact: bool = False) -> list[dict[str, Any]]:
         if periods is None:

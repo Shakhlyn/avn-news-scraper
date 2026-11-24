@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..config import Source
 from ..fetch import Fetcher
@@ -18,6 +19,7 @@ from .listing import discover_listing, find_feed_links
 from .rss import discover_feed
 from .sections import discover_sections, find_tab_links
 from .sitemap import discover_sitemap
+from .wplist import WpApiCache, WpList, api_root, link_key, read_post_list
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +108,34 @@ def _rank_sitemaps(urls: list[str]) -> list[str]:
     return [u for u in sorted(urls, key=score, reverse=True) if score(u) >= 0][:2]
 
 
+def _post_shape(url: str) -> tuple[int, str | None]:
+    """(path depth, first segment when deeper than 1): /slug/ and /national/slug differ."""
+    parts = [p for p in urlsplit(link_key(url)).path.split("/") if p]
+    return len(parts), parts[0] if len(parts) > 1 else None
+
+
+def _apply_post_list(result: SourceResult, wp: WpList) -> None:
+    """Undated links on the post list get its date (an old one is then left out before download).
+    With a trusted list, an undated link shaped like the outlet's posts but not on the list was
+    not published in the window: dropped without a download (`wp_unlisted_skipped`). Links of
+    another shape (a custom post type, a page) are kept and read the usual way."""
+    shapes = {_post_shape(k) for k in wp.dates}
+    kept, dropped, dated = [], 0, 0
+    for c in result.candidates:
+        if c.published_at is None:
+            published = wp.dates.get(link_key(c.url))
+            if published is not None:
+                c.published_at, dated = published, dated + 1
+            elif wp.trusted and _post_shape(c.url) in shapes:
+                dropped += 1
+                continue
+        kept.append(c)
+    result.candidates = kept
+    result.counts["wp_dated"] = dated
+    if dropped:
+        result.counts["wp_unlisted_skipped"] = dropped
+
+
 def _drop_tab_links(result: SourceResult, homepage_html: str, homepage: str) -> None:
     """Drop links to the site's own tabs and pages (menu, header and footer links such as
     /photos or /science-and-technology, and the tabs scanned): they are not articles, so
@@ -121,7 +151,9 @@ def _drop_tab_links(result: SourceResult, homepage_html: str, homepage: str) -> 
 
 async def discover_source(fetcher: Fetcher, source: Source, cutoff: datetime, cache: EndpointCache,
                           sections_settings: dict | None = None,
-                          memory: ListingMemory | None = None) -> SourceResult:
+                          memory: ListingMemory | None = None,
+                          id_floor: int | None = None,
+                          wp_cache: WpApiCache | None = None, wp_settings: dict | None = None) -> SourceResult:
     result = SourceResult(source.id)
     started = time.monotonic()
     # Only regional papers get a time budget: some have dozens of undated tabs that would take
@@ -132,8 +164,14 @@ async def discover_source(fetcher: Fetcher, source: Source, cutoff: datetime, ca
     try:
         items, homepage_html = await discover_listing(fetcher, source.homepage, source.homepage, source.id)
         result.add("listing", items)
+        wp = None
+        root = api_root(homepage_html, source.homepage) if wp_cache is not None and source.wp_list else None
+        if root:
+            wp = await read_post_list(fetcher, source.id, root, {link_key(c.url) for c in items}, cutoff,
+                                      wp_settings or {}, wp_cache)
+            result.counts["wp_list"] = "trusted" if wp and wp.trusted else "not used" if wp else "refused"
         items, sections, pages = await discover_sections(fetcher, source, homepage_html, cutoff,
-                                                         sections_settings, memory, deadline)
+                                                         sections_settings, memory, deadline, id_floor, wp)
         if deadline is not None and time.monotonic() > deadline:
             result.counts["section_budget_hit"] = 1
         result.add("section", items)
@@ -158,6 +196,8 @@ async def discover_source(fetcher: Fetcher, source: Source, cutoff: datetime, ca
             result.add("rss", await discover_feed(fetcher, url, source.id))
         for url in sitemaps:
             result.add("sitemap", await discover_sitemap(fetcher, url, source.id, cutoff))
+        if wp is not None:
+            await asyncio.to_thread(_apply_post_list, result, wp)
     except Exception as exc:  # one broken site must not stop the run
         log.warning("discovery failed for %s: %r", source.id, exc)
         result.error = repr(exc)

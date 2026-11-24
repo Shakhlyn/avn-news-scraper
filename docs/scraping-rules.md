@@ -91,8 +91,14 @@ Each tab (and the print edition) is read page by page, following its "next page"
 2. **Previous run reached**: at least half of the page's links were already seen by an
    earlier run (`data/cache/listing_seen.json`), kept 4 days. Since the job runs every
    24 hours, that is where the last run stopped. Dry runs and `check-sources` never update this file.
-3. **No next page**, or the next page brings no new links.
-4. **Safety caps**: `sections.max_pages` (20) pages per tab and `sections.max_per_source`
+3. **All below the outlet's id floor** (`id_order` outlets only, see below): every article
+   number on the page is below the floor, so the page holds only old stories. Links also on
+   the homepage don't count. One number above the floor keeps paging going.
+4. **No post from the window** (WordPress outlets with a trusted post list, see below): none of
+   the page's links (homepage links left out) is on the post list with a date in the window.
+   Such a page is judged by the list, never by date probes.
+5. **No next page**, or the next page brings no new links.
+6. **Safety caps**: `sections.max_pages` (20) pages per tab and `sections.max_per_source`
    (60) tabs per outlet. **Regional outlets read at most `sections.regional_max_pages` (3)
    pages per tab**: their new stories sit on a tab's first pages, and deeper pages hold old
    news (a trace on 2026-11-22 found mkantho paging 11 pages deep and ajkersylhet 15, all
@@ -125,6 +131,34 @@ The very first run has no memory yet, so tabs without dates are read to the page
   the print edition, RSS and sitemaps, is downloaded once and judged on its full text, so a
   story with a plain headline or deep in the print edition is not missed. Links already
   stored or already judged (`seen_urls`) are not downloaded again.
+- **Old links told by their number id** (`id_order: true` outlets only, 22 of them): some
+  outlets number articles in publishing order (inqilab `/news/966343`, ntv `/health/news-1825909`).
+  The outlet's **floor** is the highest number among its stored articles published
+  `id_order.lookback_days` (14) to `id_order.margin_days` (2) before the window. An undated link
+  numbered below it was published even earlier: it is not downloaded, and a run counts it per
+  outlet as `id_too_old` (floors in `id_floors`). It is **not** written to `seen_urls`, so a wrong
+  floor costs one run, never the article. A link with its own date (feed, sitemap, listing) is
+  judged by that date. No article in that span = no floor = nothing skipped. The number is the
+  last run of 4+ ASCII digits in the path, date parts (`/2026/11/24/`) left out.
+  **Which outlets:** only those checked on our own stored articles: at least 90% of their links
+  carry a number, at least 10 dated articles checked, and the rule simulated on every one of them
+  skips none that was in its window. Outlets that failed (tbsnews, dailystar, bangla_dailystar,
+  bangla_tribune_dt, bss, nayadiganta, purbokone) or have too few articles stay on the usual way.
+  Re-run the check before adding an outlet.
+- **Dates from a WordPress outlet's own post list** (`wp_list`, on by default): when the homepage
+  advertises the WordPress REST API (`<link rel="https://api.w.org/">`, on the outlet's own site),
+  `/wp/v2/posts?_fields=link,date_gmt` is read newest first, `wp_list.per_page` (50) posts per
+  request, until a post is older than the window start (at most `wp_list.max_pages`, 4). Links
+  on the list get its date (an old one is then left out before download). The list is **trusted**
+  only when it reaches past the window start and at least half of its `homepage_sample` (10)
+  newest posts are on the homepage. Then an undated link shaped like the outlet's posts (same
+  path depth and first folder) but not on the list was not published in the window: it is not
+  downloaded (`wp_unlisted_skipped`), and tab pages are judged by the list instead of date
+  probes. Links of another shape (pages, other post types) are read the usual way. A refusal
+  (robots.txt, 401/403/429, challenge, not a post list) on the first request means no list for
+  that outlet for `wp_list.recheck_days` (30), in `data/cache/wp_api.json`; no retries. A run
+  shows `wp_list` (`trusted`, `not used`, `refused`) and `wp_dated` in each outlet's counts.
+  `wp_list: false` on an outlet turns it off.
 - **Keyword pre-filter (off)**: `prefilter: true` in `settings.yaml` (or `avn run --prefilter`)
   downloads only links whose headline, summary or URL contains a keyword from
   `config/keywords.yaml`. Faster, but misses stories whose headline has no keyword.

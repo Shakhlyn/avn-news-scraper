@@ -17,6 +17,7 @@ from ..adapters import find_adapter
 from ..config import Source
 from ..extract import extract
 from ..fetch import Fetcher
+from ..idorder import page_below_floor
 from ..urls import article_id, canonicalize, host_of, off_topic_segment
 from . import Candidate
 from .listing import discover_listing, parse_listing
@@ -24,6 +25,7 @@ from .sitemap import parse_dt
 
 if TYPE_CHECKING:
     from .sources import ListingMemory
+    from .wplist import WpList
 
 _MENU_ATTR = re.compile(r"menu|nav", re.I)
 _SUBMENU_ATTR = re.compile(r"sub-?menu|sub-?nav|dropdown|mega|children", re.I)
@@ -302,7 +304,9 @@ async def probe_past_window(fetcher: Fetcher, items: list[Candidate], cutoff: da
 
 async def discover_sections(fetcher: Fetcher, source: Source, homepage_html: str, cutoff: datetime,
                             settings: dict | None, memory: ListingMemory | None,
-                            deadline: float | None = None) -> tuple[list[Candidate], list[str], int]:
+                            deadline: float | None = None,
+                            id_floor: int | None = None,
+                            wp: WpList | None = None) -> tuple[list[Candidate], list[str], int]:
     """Scan the print edition and every top-level tab, following each one's pages.
 
     Returns (candidates, sections, pages scanned). Paging stops when most of a page's dated
@@ -311,6 +315,10 @@ async def discover_sections(fetcher: Fetcher, source: Source, homepage_html: str
     A regional outlet's page without dates is judged by downloading its last few articles.
     Past `deadline` (time.monotonic(), the outlet's time budget) no new page is read; what was
     found is kept.
+
+    An `id_order` outlet's tab also stops at a page whose ids are all below `id_floor`.
+    With a trusted WordPress post list (`wp`), a page is judged by it instead of by date probes:
+    it stops at a page with no post from the window.
     """
     settings = settings or {}
     limit = int(settings.get("max_per_source", 60))
@@ -321,7 +329,8 @@ async def discover_sections(fetcher: Fetcher, source: Source, homepage_html: str
     # Links on the homepage are left out of the probe: "latest" / "most read" widgets repeat
     # them on every page, so they say nothing about where a tab's list has got to.
     on_homepage = {article_id(c.url) for c in await asyncio.to_thread(
-        parse_listing, homepage_html, source.homepage, source.homepage, source.id)} if probe and homepage_html else set()
+        parse_listing, homepage_html, source.homepage, source.homepage, source.id)} \
+        if (probe or id_floor is not None or wp is not None) and homepage_html else set()
     candidates = list(source.sections)
     if settings.get("auto_discover", True) and source.auto_sections and homepage_html:
         candidates += await asyncio.to_thread(find_print_links, homepage_html, source.homepage, source.homepage)
@@ -364,6 +373,14 @@ async def discover_sections(fetcher: Fetcher, source: Source, homepage_html: str
             if old * 2 >= len(ids):
                 break
             urls = [c.url for c in items]
+            # Homepage links ("latest" widgets on every page) say nothing about how old the tab is.
+            if page_below_floor([c.url for c in items if article_id(c.url) not in on_homepage], id_floor):
+                break
+            if wp is not None and wp.trusted:  # the post list knows every post of the window
+                if not any(wp.in_window(c.url, cutoff) for c in items if article_id(c.url) not in on_homepage):
+                    break
+                url = await asyncio.to_thread(find_next_page, html, url)
+                continue
             if await asyncio.to_thread(page_dates, html, urls):
                 if await asyncio.to_thread(page_is_past_window, html, cutoff, urls):
                     break

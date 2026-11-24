@@ -25,11 +25,13 @@ from .dedupe import find_cluster
 from .discover import Candidate
 from .discover.catchall import discover_catchall
 from .discover.sources import EndpointCache, ListingMemory, discover_source
+from .discover.wplist import WpApiCache
 from .export import export_all
 from .extract import Extracted, extract
 from .blocklog import BlockLog, sync_to_db
 from .fetch import Fetcher
 from .geo import about_bangladesh, detect_districts
+from .idorder import below_floor, id_floors
 from .normalize import detect_language
 from .storage import PostgresStorage, Storage
 from .urls import article_id, host_of, international_section, off_topic_section, same_site, slug_text
@@ -161,6 +163,20 @@ def _probed_old_rows(merged: dict[str, Candidate], fresh: dict[str, Candidate]) 
     """seen_urls rows for links left out as too old whose date the probe read from the article
     itself. A date from a listing, feed or sitemap is not proof enough to skip a link forever."""
     return [(k, c.url, "old") for k, c in merged.items() if c.probed_old and k not in fresh]
+
+
+async def _id_floors(storage: Storage, sources: list[Source], cutoff: datetime,
+                     settings: dict[str, Any]) -> dict[str, int]:
+    """{source_id: floor} for `id_order` outlets: the highest id among their articles published
+    between lookback_days and margin_days before the window. An outlet with no such article gets
+    no floor, so nothing of it is skipped."""
+    ids = [src.id for src in sources if src.id_order]
+    if not ids or settings.get("enabled", True) is False:
+        return {}
+    margin = timedelta(days=float(settings.get("margin_days", 2)))
+    lookback = timedelta(days=float(settings.get("lookback_days", 14)))
+    rows = await storage.article_urls_published(ids, cutoff - lookback, cutoff - margin)
+    return await asyncio.to_thread(id_floors, rows)
 
 
 def _drop_unused_pages(candidates: list[Candidate], selected: list[Candidate]) -> None:
@@ -503,6 +519,13 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
     cache = await asyncio.to_thread(EndpointCache, cfg.data_dir / "cache" / "endpoints.json",
                                     int(s.get("endpoint_cache_days", 7)))
     memory = await asyncio.to_thread(ListingMemory, cfg.data_dir / "cache" / "listing_seen.json")
+    wp_settings = s.get("wp_list") or {}
+    wp_cache = await asyncio.to_thread(WpApiCache, cfg.data_dir / "cache" / "wp_api.json",
+                                       float(wp_settings.get("recheck_days", 30))) \
+        if wp_settings.get("enabled", True) else None
+    floors = await _id_floors(storage, sources, cutoff, s.get("id_order") or {})
+    if floors:
+        stats["id_floors"] = floors
 
     block_log = BlockLog.for_run(cfg.block_log_dir, run_id, "dry-run" if opts.dry_run else "run", cfg.timezone)
     block_log.window = (cutoff, started)
@@ -513,8 +536,12 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
         # 1. discover
         progress.start_phase("outlets scanned", [src.id for src in sources])
         results = await asyncio.gather(*(progress.counted(
-            discover_source(fetcher, src, cutoff, cache, s.get("sections"), memory), src.id) for src in sources))
+            discover_source(fetcher, src, cutoff, cache, s.get("sections"), memory, floors.get(src.id),
+                            wp_cache, wp_settings), src.id)
+            for src in sources))
         await asyncio.to_thread(cache.save)
+        if wp_cache is not None:
+            await asyncio.to_thread(wp_cache.save)
         stats["sources"] = {r.source_id: {"ok": r.ok, "counts": r.counts, "endpoints": r.endpoints, "error": r.error}
                             for r in results}
         candidates = [c for r in results for c in r.candidates]
@@ -547,6 +574,12 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
         stats["probed_old_remembered"] = len(probed_old)
         known = await storage.known_ids(fresh.keys())
         new = {k: c for k, c in fresh.items() if k not in known}
+        # id_order outlets: links numbered below the outlet's floor are old, no download needed.
+        # Not written to seen_urls: a wrong floor costs one run, not the article for good.
+        id_old = Counter(c.source_id for k, c in new.items() if below_floor(c, floors.get(c.source_id)))
+        if id_old:
+            new = {k: c for k, c in new.items() if not below_floor(c, floors.get(c.source_id))}
+            stats["id_too_old"] = dict(id_old)
         stats["new_candidates"] = len(new)
         prefilter = bool(s.get("prefilter", False)) if opts.prefilter is None else opts.prefilter
         if prefilter:
