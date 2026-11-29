@@ -1,4 +1,4 @@
-"""Command line: `avn run`, `avn backfill`, `avn check-sources`, `avn export`, `avn reclassify`, `avn stats`,
+"""Command line: `avn run`, `avn backfill`, `avn check-sources`, `avn reclassify`, `avn stats`,
 `avn migrate`, `avn import-sqlite`, `avn serve`."""
 
 from __future__ import annotations
@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -19,10 +19,8 @@ from rich.console import Console
 from rich.table import Table
 
 from .scraper.backfill import BackfillOptions, Period, PeriodResult, parse_periods, run_backfill
-from .scraper.classify import Classifier
 from .scraper.config import load_config
 from .scraper.discover.sources import EndpointCache, ListingMemory, discover_source
-from .scraper.export import export_all
 from .scraper.blocklog import BlockLog, read_events, sync_to_db
 from .scraper.fetch import Fetcher
 from .scraper.lock import RunInProgress, run_lock
@@ -54,6 +52,14 @@ async def _storage(cfg) -> PostgresStorage:
 
 def _split(value: Optional[str]) -> Optional[list[str]]:
     return [v.strip() for v in value.split(",") if v.strip()] if value else None
+
+
+def _table(rows: list[dict]) -> Table:
+    """Query rows as a table, one column per field."""
+    table = Table(*(rows[0] if rows else []))
+    for row in rows:
+        table.add_row(*("" if v is None else str(v) for v in row.values()))
+    return table
 
 
 @app.command()
@@ -382,30 +388,9 @@ def check_sources(
         console.print(f"Block logs imported into Postgres: {', '.join(imported)}")
 
 
-@app.command()
-def export(
-    day: Optional[str] = typer.Option(None, help="Also write daily CSV for this date (YYYY-MM-DD); default today"),
-    config: Optional[Path] = ConfigOpt,
-) -> None:
-    """Rebuild CSV / Excel exports from the database."""
-    cfg = load_config(config)
-    the_day = date.fromisoformat(day) if day else datetime.now(ZoneInfo(cfg.timezone)).date()
-
-    async def go():
-        storage = await _storage(cfg)
-        try:
-            return await export_all(storage, cfg.data_dir / "exports", Classifier(cfg.keywords).labels,
-                                    cfg.timezone, day=the_day)
-        finally:
-            await storage.close()
-
-    counts = asyncio.run(go())
-    console.print(f"Exported to {cfg.data_dir / 'exports'}: {counts}")
-
-
 @app.command("reclassify")
 def reclassify_cmd(config: Optional[Path] = ConfigOpt) -> None:
-    """Re-apply keywords.yaml to stored articles, then rebuild exports."""
+    """Re-apply keywords.yaml to stored articles."""
     cfg = load_config(config)
     try:
         with run_lock(cfg.data_dir / ".run.lock"):
@@ -414,7 +399,6 @@ def reclassify_cmd(config: Optional[Path] = ConfigOpt) -> None:
         console.print(f"[yellow]A scrape is running ({exc}); try again when it finishes.[/]")
         raise typer.Exit(1)
     console.print(dict(counts))
-    export(day=None, config=config)
 
 
 @app.command()
@@ -425,16 +409,15 @@ def stats(config: Optional[Path] = ConfigOpt) -> None:
     async def go():
         storage = await _storage(cfg)
         try:
-            if (await storage.query_df("SELECT COUNT(*) AS n FROM articles"))["n"][0] == 0:
+            if (await storage.query_all("SELECT COUNT(*) AS n FROM articles"))[0]["n"] == 0:
                 console.print("No articles saved yet. Run `avn run` first.")
                 return
-            console.print((await storage.query_df(
+            console.print(_table(await storage.query_all(
                 "SELECT category, COUNT(*) AS articles, MIN(published_date) AS first, MAX(published_date) AS last "
-                "FROM v_matches GROUP BY category ORDER BY articles DESC")).to_string(index=False))
-            console.print()
-            console.print((await storage.query_df(
+                "FROM v_matches GROUP BY category ORDER BY articles DESC")))
+            console.print(_table(await storage.query_all(
                 "SELECT source_name, COUNT(DISTINCT article_id) AS articles FROM v_matches "
-                "GROUP BY source_name ORDER BY articles DESC LIMIT 30")).to_string(index=False))
+                "GROUP BY source_name ORDER BY articles DESC LIMIT 30")))
         finally:
             await storage.close()
 

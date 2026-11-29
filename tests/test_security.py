@@ -2,12 +2,10 @@ import asyncio
 import gzip
 
 import httpx
-import pandas as pd
 import pytest
 
 from avn_scraper.scraper.discover import sitemap
 from avn_scraper.scraper.discover.catchall import unwrap_bing_link
-from avn_scraper.scraper.export import _neutralize
 from avn_scraper.scraper.fetch import Fetcher
 
 SETTINGS = {"respect_robots": False, "per_host_delay": 0, "retries": 0}
@@ -33,13 +31,6 @@ def _fetch(handler, url, **settings):
         async with Fetcher({**SETTINGS, **settings}, transport=httpx.MockTransport(handler)) as f:
             return await f.get(url), f.stats
     return asyncio.run(go())
-
-
-def test_formula_cells_neutralized():
-    df = pd.DataFrame({"title": ["=HYPERLINK(\"http://x\")", "+1", "-2 dead", "@SUM(A1)", "normal", "সীমান্তে"],
-                       "score": [1, 2, 3, 4, 5, 6]}).map(_neutralize)
-    assert df["title"].tolist() == ["'=HYPERLINK(\"http://x\")", "'+1", "'-2 dead", "'@SUM(A1)", "normal", "সীমান্তে"]
-    assert df["score"].tolist() == [1, 2, 3, 4, 5, 6]
 
 
 def test_gzip_bomb_rejected(monkeypatch):

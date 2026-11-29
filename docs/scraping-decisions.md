@@ -398,17 +398,28 @@ either a lost story (read as too old) or old news shown as new.
 
 - **Why / problem before** *(partly inferred)*: the API (dashboard, accepting stories) and the scraper need to
   read and write at once; SQLite plus per-article JSON plus an R2 upload step was three copies
-  of the truth. Raw pages and CSV/Excel stay on disk.
+  of the truth. Raw pages stay on disk. (CSV/Excel did too, until 6.6.)
 - **Replaced:** SQLite + JSON + `avn publish` to R2. **Evidence:** 3575f50.
 
 ### 6.4 Same story across outlets gets one `story_cluster_id`
 
 - **Why:** reviewers would otherwise accept the same incident five times.
 
-### 6.5 Spreadsheet formulas are neutralised in exports
+### 6.5 Spreadsheet formulas are neutralised in exports *(replaced by 6.6)*
 
 - **Why:** a headline starting with `=`, `+`, `-`, `@` would run as a formula when the team
   opens the CSV in Excel (CSV injection). **Evidence:** 8cd3fb4.
+
+### 6.6 No CSV/Excel exports: Postgres is the only copy
+
+- **Rule:** a run or backfill saves to Postgres and writes no spreadsheet files. There is no
+  `avn export`, and no pandas or openpyxl.
+- **Why / problem before:** every run rebuilt `data/exports/` (daily CSV, a CSV per category,
+  `master.xlsx`) from the whole database: 18 MB of copies that went stale at the next change.
+  Nothing read them; the dashboard and Postgres cover every use.
+- **Cost:** no file to open in Excel or send to someone. A one-off copy is a `\copy (SELECT ...
+  FROM v_matches) TO 'out.csv' CSV HEADER` in psql.
+- **Replaced:** export step after each run and backfill (6.3, 6.5). **Evidence:** ticket-047.
 
 ---
 
@@ -524,7 +535,7 @@ either a lost story (read as too old) or old news shown as new.
 ### 8.6 Blocking work goes through `asyncio.to_thread`
 
 - **Why:** the scrape shares the event loop with the API. Parsing, keyword matching, file
-  writes and pandas on the loop would freeze the dashboard for the length of a scrape.
+  writes and database-to-file work on the loop would freeze the dashboard for the length of a scrape.
 - **Evidence:** af4623f.
 
 ---
@@ -768,3 +779,4 @@ either a lost story (read as too old) or old news shown as new.
 | 2026-11-24 | Backfill silent until the summary | Progress line every 5 min, saved and most left per outlet | 9.9 |
 | 2026-11-24 | WordPress sitemap files read newest first down to the period | Binary search for the period, then read back | 9.10 |
 | 2026-11-24 | Backfill reads every outlet's sitemaps, then downloads | Each outlet's downloads start when its sitemaps are read | 9.11 |
+| 2026-11-29 | CSV/Excel exports rebuilt after every run | No exports; Postgres only | 6.6 |

@@ -1,4 +1,4 @@
-"""The daily run: discover -> pre-filter -> fetch & extract -> classify -> store -> export."""
+"""The daily run: discover -> pre-filter -> fetch & extract -> classify -> store."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from .discover import Candidate
 from .discover.catchall import discover_catchall
 from .discover.sources import EndpointCache, ListingMemory, discover_source
 from .discover.wplist import WpApiCache
-from .export import export_all
 from .extract import Extracted, extract
 from .blocklog import BlockLog, sync_to_db
 from .fetch import Fetcher
@@ -147,7 +146,6 @@ class RunOptions:
     prefilter: bool | None = None  # None = settings.yaml `prefilter`
     only_sources: list[str] | None = None
     catchall: bool | None = None  # None = use settings.yaml
-    export: bool = True
 
 
 @dataclass
@@ -712,10 +710,7 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
     stats["fetch_failed"] = failed[:100]
     stats["by_category"] = dict(by_category)
 
-    # 5. export + run log
-    if not opts.dry_run and opts.export:
-        stats["export"] = await export_all(storage, cfg.data_dir / "exports", classifier.labels, cfg.timezone,
-                                           day=started.astimezone(tz).date())
+    # 5. run log
     finished = datetime.now(timezone.utc)
     stats["finished_at"] = finished.isoformat(timespec="seconds")
     stats["duration_seconds"] = round((finished - started).total_seconds(), 1)

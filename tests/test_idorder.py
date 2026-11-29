@@ -115,9 +115,9 @@ async def test_id_order_outlet_skips_old_links_and_stops_paging(tmp_path, cfg, d
     assert result.stats["id_too_old"] == {"fake": 3}
 
     storage = await PostgresStorage.open(tmp_path)
-    seen = await storage.query_df("SELECT url FROM seen_urls")
+    seen = await storage.query_all("SELECT url FROM seen_urls")
     await storage.close()
-    assert seen.empty  # skipped by id, not remembered: a wrong floor costs one run only
+    assert seen == []  # skipped by id, not remembered: a wrong floor costs one run only
 
 
 @pytest.mark.anyio

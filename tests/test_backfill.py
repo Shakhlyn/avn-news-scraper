@@ -196,8 +196,8 @@ async def test_backfill_month_end_to_end(tmp_path, cfg, database):
         [row] = await storage.backfill_progress([Period(date(2025, 5, 1), date(2025, 5, 31))])
         assert (row["status"], row["saved"]) == ("done", 2)
         assert await storage.last_full_run() is None  # a backfill is not the daily run
-        runs = await storage.query_df("SELECT stats->'backfill'->>'month' AS month FROM runs")
-        assert list(runs["month"]) == ["2025-05"]
+        runs = await storage.query_all("SELECT stats->'backfill'->>'month' AS month FROM runs")
+        assert [r["month"] for r in runs] == ["2025-05"]
     finally:
         await storage.close()
 
@@ -224,7 +224,7 @@ async def test_backfill_untitled_skip_and_dry_run(tmp_path, cfg, database, caplo
     storage = await PostgresStorage.open(tmp_path)
     try:
         assert await storage.backfill_progress() == []  # a dry run records nothing
-        assert (await storage.query_df("SELECT count(*) AS n FROM articles"))["n"][0] == 0
+        assert (await storage.query_all("SELECT count(*) AS n FROM articles"))[0]["n"] == 0
     finally:
         await storage.close()
 
@@ -498,8 +498,8 @@ async def test_backfill_one_day_reads_only_that_day(tmp_path, cfg, database):
         assert (row["month"], row["until"], row["status"]) == (date(2025, 5, 3), date(2025, 5, 3), "done")
         # the day is its own period: the month is not marked done by it
         assert await storage.backfill_progress([Period(date(2025, 5, 1), date(2025, 5, 31))], exact=True) == []
-        runs = await storage.query_df("SELECT stats->'backfill'->>'period' AS period FROM runs")
-        assert list(runs["period"]) == ["2025-05-03"]
+        runs = await storage.query_all("SELECT stats->'backfill'->>'period' AS period FROM runs")
+        assert [r["period"] for r in runs] == ["2025-05-03"]
     finally:
         await storage.close()
 

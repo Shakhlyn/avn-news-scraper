@@ -31,7 +31,6 @@ from .classify import Classifier
 from .config import Config, Source
 from .discover import Candidate
 from .discover.archive import ArchiveLayout, ArchiveReader, ArchiveResult, discover_layout, headline_text, period_window
-from .export import export_all
 from .fetch import Fetcher
 from .lock import is_locked
 from .pipeline import (_PERMANENT_FAILURES, HostTurns, Judge, Progress, _fetch_one, _save, _write_run_log,
@@ -302,8 +301,6 @@ async def run_backfill(cfg: Config, opts: BackfillOptions, transport: httpx.Asyn
             results.append(result)
             if on_period:
                 on_period(result)
-        if not opts.dry_run and any(r.outcome.get("saved") for r in results):
-            await export_all(storage, cfg.data_dir / "exports", classifier.labels, cfg.timezone)
     finally:
         await storage.close()
     return results

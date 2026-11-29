@@ -14,8 +14,8 @@ TV news sites and local papers, in Bangla and English, and keeps only the storie
 | `digital_security_act` | Digital Security Act / Cyber Security Act and Ordinance / ICT Act |
 | `july_uprising` | July uprising ("July 36") |
 
-Matching stories are saved to a Postgres database with their full text, and exported to
-CSV and Excel. A small web service serves them to the AVN website's `/dashboard`.
+Matching stories are saved to a Postgres database with their full text. A small web
+service serves them to the AVN website's `/dashboard`.
 
 ## What you need
 
@@ -138,13 +138,8 @@ Backfill runs are listed with the other runs, and each has its own log in
 
 ## Where the results are
 
-- **Database:** start with the view `v_matches` (one row per article and category).
-- **Files** in `data/exports/`:
-  - `daily/YYYY-MM-DD.csv`: what that day's scrape found
-  - `by_category/<category>.csv`: everything so far, one file per topic
-  - `master.xlsx`: a summary per month, then one sheet per topic
-
-The CSVs open correctly in Excel, Bangla included.
+Everything is in Postgres; there are no CSV or Excel files. Start with the view `v_matches`
+(one row per article and category).
 
 ```sql
 -- how many stories per day and topic
@@ -169,7 +164,6 @@ database `avndb`, user `avn`, and your password.
 | `avn backfill 2025-05` | Scrape a past month (also `2025-01..2025-06` or `2025`), or days: `2024-08-05`, `2024-08-01..2024-08-07` (at most 31), `2024-08-q1` (a quarter of a month). A month takes hours, a day minutes; try `--dry-run` first. `--status` shows progress |
 | `avn check-sources` | Which outlets work, and how we read them (`--refresh` to look for feeds again) |
 | `avn reclassify` | Re-apply the keywords to stored articles (no internet needed) |
-| `avn export` | Rebuild the CSV / Excel files |
 | `avn stats` | Counts per category and outlet |
 | `avn block-report` | Which sites block us, and how |
 | `avn migrate` | Create or update the database tables |
@@ -225,7 +219,6 @@ The scrape's log is in `data/logs/runs/`, and every block is recorded in `data/l
 5. **Save.** Matches go to Postgres, and the original page to `data/raw/` (gzipped). The
    same story from different outlets gets the same `story_cluster_id`, and the district is
    guessed from the text.
-6. **Export.** The CSV and Excel files are rebuilt.
 
 Links checked once are remembered, so they're never downloaded twice. If a page can't be
 downloaded, a permanent refusal (403, 404) is judged on its headline alone. A temporary
@@ -285,7 +278,7 @@ GitHub Actions or any VPS. Plain Cloudflare Workers can't run it.
 
 ```
 config/            settings.yaml, sources.yaml (outlets), keywords.yaml
-data/              raw pages, exports, logs, caches (not in git)
+data/              raw pages, logs, caches (not in git)
 docs/              scraping-rules.md
 src/avn_scraper/
   cli.py           the `avn` command

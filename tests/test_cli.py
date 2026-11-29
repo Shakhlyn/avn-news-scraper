@@ -1,3 +1,4 @@
+import psycopg
 import pytest
 from typer.testing import CliRunner
 
@@ -21,10 +22,23 @@ def test_stats_on_an_empty_database(env):
     assert result.exit_code == 0 and "No articles saved yet" in result.output
 
 
-def test_export_and_reclassify_on_an_empty_database(env):
-    assert runner.invoke(app, ["export"]).exit_code == 0
-    result = runner.invoke(app, ["reclassify"])
-    assert result.exit_code == 0 and "Exported to" in result.output
+def test_stats_lists_categories_and_sources(env, database):
+    with psycopg.connect(database, autocommit=True) as conn:
+        conn.execute("INSERT INTO articles (id, url, source_name, published_date, scraped_at) "
+                     "VALUES ('a', 'https://x.test/a', 'Prothom Alo', '2026-11-20', now())")
+        conn.execute("INSERT INTO article_categories (article_id, category, score) VALUES ('a', 'border_killing', 5)")
+    result = runner.invoke(app, ["stats"])
+    assert result.exit_code == 0, result.output
+    assert "border_killing" in result.output and "2026-11-20" in result.output
+    assert "Prothom Alo" in result.output
+
+
+def test_reclassify_on_an_empty_database(env):
+    assert runner.invoke(app, ["reclassify"]).exit_code == 0
+
+
+def test_export_is_gone(env):
+    assert runner.invoke(app, ["export"]).exit_code != 0
 
 
 def test_a_missing_database_is_a_plain_message(monkeypatch):

@@ -17,7 +17,6 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import psycopg
 from dotenv import load_dotenv
 from psycopg.rows import dict_row
@@ -271,9 +270,7 @@ class PostgresStorage(Storage):
                         f"INSERT INTO block_log_events({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))})",
                         [tuple(_or_none(e[c]) for c in cols) for e in parsed["events"]])
 
-    async def query_df(self, sql: str, params: tuple = ()) -> pd.DataFrame:
-        async with self.conn.cursor() as cur:
+    async def query_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        async with self.conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(sql, params or None)
-            columns = [c.name for c in cur.description]
-            rows = await cur.fetchall()
-        return await asyncio.to_thread(pd.DataFrame, rows, columns=columns)
+            return await cur.fetchall()

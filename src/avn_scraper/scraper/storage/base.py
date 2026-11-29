@@ -7,8 +7,6 @@ from collections.abc import AsyncIterator, Iterable
 from datetime import datetime
 from typing import Any
 
-import pandas as pd
-
 from ..classify import Match
 from ..config import Source
 
@@ -74,4 +72,5 @@ class Storage(ABC):
         """Store one parsed block-log file (blocklog.parse_file) in one transaction."""
 
     @abstractmethod
-    async def query_df(self, sql: str, params: tuple = ()) -> pd.DataFrame: ...
+    async def query_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        """Every row of a query, as dicts keyed by column name."""

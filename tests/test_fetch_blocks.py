@@ -443,9 +443,9 @@ def test_block_logs_imported_into_postgres_once(tmp_path, monkeypatch, database)
         try:
             first = await sync_to_db(storage, tmp_path)
             second = await sync_to_db(storage, tmp_path)
-            run = (await storage.query_df("SELECT * FROM block_log_runs")).iloc[0]
-            hosts = await storage.query_df("SELECT * FROM block_log_hosts")
-            events = await storage.query_df("SELECT * FROM block_log_events ORDER BY id")
+            run = (await storage.query_all("SELECT * FROM block_log_runs"))[0]
+            hosts = await storage.query_all("SELECT * FROM block_log_hosts")
+            events = await storage.query_all("SELECT * FROM block_log_events ORDER BY id")
             return first, second, run, hosts, events
         finally:
             await storage.close()
@@ -453,9 +453,9 @@ def test_block_logs_imported_into_postgres_once(tmp_path, monkeypatch, database)
     assert first == ["20261118T030000Z"] and second == []
     assert str(run["scrape_date"]) == "2026-11-18" and run["file_name"] == "2026-11-18/090000_run.jsonl"
     assert run["raw"][0]["event"] == "run_start" and run["raw"][-1]["event"] == "run_end"
-    assert hosts.iloc[0]["blocked"] == 3 and hosts.iloc[0]["stopped"]
-    assert list(events["event"]) == ["request", "request", "request", "host_stopped"]
-    assert events.iloc[0]["purpose"] == "tab" and events.iloc[0]["status"] == 403
+    assert hosts[0]["blocked"] == 3 and hosts[0]["stopped"]
+    assert [e["event"] for e in events] == ["request", "request", "request", "host_stopped"]
+    assert events[0]["purpose"] == "tab" and events[0]["status"] == 403
     import pyarrow.parquet as pq
     assert len(events) == pq.read_metadata(blog.events_path).num_rows
 
