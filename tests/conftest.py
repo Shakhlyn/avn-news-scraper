@@ -6,6 +6,7 @@ import psycopg
 import pytest
 from dotenv import load_dotenv
 
+from avn_scraper.scraper import config as scraper_config
 from avn_scraper.scraper.classify import Classifier
 from avn_scraper.scraper.config import PROJECT_ROOT, load_config
 from avn_scraper.scraper.storage import connect, migrate
@@ -14,6 +15,13 @@ from avn_scraper.scraper.storage import connect, migrate
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def no_real_data_dir(tmp_path, monkeypatch):
+    """A relative data_dir (the default `data`) resolves under tmp_path, so a test run with the
+    default config never reads, writes or deletes anything in the real data/ folder."""
+    monkeypatch.setattr(scraper_config, "PROJECT_ROOT", tmp_path)
 
 
 @pytest.fixture(autouse=True)

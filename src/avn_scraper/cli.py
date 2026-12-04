@@ -8,7 +8,8 @@ import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from collections.abc import Awaitable, Callable
+from typing import Optional, TypeVar
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -21,12 +22,15 @@ from rich.table import Table
 from .scraper.backfill import BackfillOptions, Period, PeriodResult, parse_periods, run_backfill
 from .scraper.config import load_config
 from .scraper.discover.sources import EndpointCache, ListingMemory, discover_source
-from .scraper.blocklog import BlockLog, read_events, sync_to_db
+from .scraper.blocklog import BlockLog, sync_to_db
 from .scraper.fetch import Fetcher
-from .scraper.lock import RunInProgress, run_lock
+from .scraper.lock import BACKFILL, RUN, RunInProgress, run_lock
 from .scraper.pipeline import RunOptions, RunTooLong, reclassify, run_pipeline
 from .scraper.importer import import_sqlite
+from .scraper.state import StateStore
 from .scraper.storage import DatabaseUnavailable, PostgresStorage, connect, migrate as apply_migrations
+
+T = TypeVar("T")
 
 app = typer.Typer(add_completion=False, help="Bangladesh human-rights news scraper.")
 console = Console()
@@ -52,6 +56,12 @@ async def _storage(cfg) -> PostgresStorage:
 
 def _split(value: Optional[str]) -> Optional[list[str]]:
     return [v.strip() for v in value.split(",") if v.strip()] if value else None
+
+
+async def _locked(name: str, work: Callable[[], Awaitable[T]]) -> T:
+    """Runs `work` holding the named run lock (RunInProgress if another process has it)."""
+    async with run_lock(name):
+        return await work()
 
 
 def _table(rows: list[dict]) -> Table:
@@ -80,8 +90,7 @@ def run(
     opts = RunOptions(since_hours=since, dry_run=dry_run, prefilter=prefilter,
                       only_sources=_split(sources), catchall=catchall)
     try:
-        with run_lock(cfg.data_dir / ".run.lock"):
-            result = asyncio.run(run_pipeline(cfg, opts))
+        result = asyncio.run(_locked(RUN, lambda: run_pipeline(cfg, opts)))
     except RunInProgress as exc:
         console.print(f"[yellow]A scrape is already running ({exc}); not starting another.[/]")
         raise typer.Exit(1)
@@ -180,8 +189,7 @@ def backfill(
     span = wanted[0].label if len(wanted) == 1 else f"{wanted[0].label} .. {wanted[-1].label}"
     console.print(f"Backfilling {len(wanted)} period(s): {span}" + (" (dry run)" if dry_run else ""))
     try:
-        with run_lock(cfg.data_dir / ".backfill.lock"):
-            results = asyncio.run(run_backfill(cfg, opts, on_period=_print_period))
+        results = asyncio.run(_locked(BACKFILL, lambda: run_backfill(cfg, opts, on_period=_print_period)))
     except RunInProgress as exc:
         console.print(f"[yellow]A backfill is already running ({exc}).[/]")
         raise typer.Exit(1)
@@ -253,7 +261,7 @@ async def _sync_block_logs(cfg, quiet: bool = False) -> list[str]:
         if not quiet:
             console.print(f"[red]{exc}[/]")
             raise typer.Exit(1)
-        console.print("[yellow]Postgres not reachable; block logs stay in files and are imported next time.[/]")
+        console.print("[yellow]Postgres not reachable; block logs stay in their staging files and are imported next time.[/]")
         return []
     try:
         return await sync_to_db(storage, cfg.block_log_dir)
@@ -263,7 +271,8 @@ async def _sync_block_logs(cfg, quiet: bool = False) -> list[str]:
 
 @app.command("sync-block-logs")
 def sync_block_logs(config: Optional[Path] = ConfigOpt) -> None:
-    """Import finished block logs (data/logs/blocks) not yet in Postgres. Scrapes do this at the end."""
+    """Import block-log staging files (data/logs/blocks) left behind when Postgres was down, then
+    delete them. Scrapes do this at the end."""
     cfg = load_config(config)
     imported = asyncio.run(_sync_block_logs(cfg))
     console.print(f"Imported {len(imported)} block log(s)" + (f": {', '.join(imported)}" if imported else ""))
@@ -275,15 +284,24 @@ def block_report(
     host: Optional[str] = typer.Option(None, help="Only this host (e.g. www.kalbela.com)"),
     config: Optional[Path] = ConfigOpt,
 ) -> None:
-    """Summarise the block logs (data/logs/blocks): who blocks us, how, and after how many requests."""
+    """Summarise the block logs in Postgres: who blocks us, how, and after how many requests."""
     cfg = load_config(config)
     since = (datetime.now(ZoneInfo(cfg.timezone)) - timedelta(days=days)).date()
-    events = read_events(cfg.block_log_dir, since)
+
+    async def lines() -> list[dict]:
+        await _sync_block_logs(cfg, quiet=True)  # a staging file left behind counts too
+        storage = await _storage(cfg)
+        try:
+            return await storage.block_log_lines(since)
+        finally:
+            await storage.close()
+
+    events = asyncio.run(lines())
     if host:
         events = [e for e in events if e.get("host") == host or e.get("event") in ("run_start", "run_end")]
     runs = [e for e in events if e["event"] == "run_end"]
     if not runs:
-        console.print(f"No block logs in {cfg.block_log_dir} for the last {days} days.")
+        console.print(f"No block logs in Postgres for the last {days} days.")
         return
     per: dict[str, dict] = {}
     for run in runs:
@@ -345,25 +363,26 @@ def check_sources(
     cfg = load_config(config)
     only = _split(sources)
     selected = [s for s in cfg.sources if s.enabled and (not only or s.id in only)]
-    cache = EndpointCache(cfg.data_dir / "cache" / "endpoints.json", int(cfg.settings.get("endpoint_cache_days", 7)))
-    if refresh:
-        for s in selected:
-            cache.clear(s.id)
     cutoff = datetime.now(timezone.utc) - timedelta(hours=float(cfg.settings.get("window_hours", 30)))
-    memory = ListingMemory(cfg.data_dir / "cache" / "listing_seen.json")  # read only: never saved here
-
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     block_log = BlockLog.for_run(cfg.block_log_dir, run_id, "check-sources", cfg.timezone)
+    state = StateStore()
 
     async def go():
+        cache = EndpointCache(await state.load(EndpointCache.STATE_NAME),
+                              int(cfg.settings.get("endpoint_cache_days", 7)))
+        if refresh:
+            for s in selected:
+                cache.clear(s.id)
+        memory = ListingMemory(await state.load(ListingMemory.STATE_NAME))  # read only: never saved here
         async with Fetcher(cfg.settings.get("http") or {}, sources=cfg.sources,
-                           cooldown_path=cfg.host_blocks_path, block_log=block_log) as fetcher:
+                           state=state, block_log=block_log) as fetcher:
             found = await asyncio.gather(*(discover_source(fetcher, s, cutoff, cache, cfg.settings.get("sections"), memory)
                                            for s in selected))
-            return found, fetcher.stopped_hosts(), dict(fetcher.stats)
+        await state.save(EndpointCache.STATE_NAME, cache.data)
+        return found, fetcher.stopped_hosts(), dict(fetcher.stats)
 
     results, stopped, http_stats = asyncio.run(go())
-    cache.save()
     table = Table("source", "listing", "tabs", "section", "rss", "sitemap", "feeds / sitemaps used", "status")
     for r in sorted(results, key=lambda r: (r.ok, r.source_id)):
         eps = r.endpoints or {}
@@ -382,10 +401,11 @@ def check_sources(
         console.print(f"[yellow]Block answers: {blocks}[/]")
     for host, why in stopped.items():
         console.print(f"[red]Not fetched: {host}: {why}[/]")
-    console.print(f"Block log: {block_log.path}")
     imported = asyncio.run(_sync_block_logs(cfg, quiet=True))
     if imported:
         console.print(f"Block logs imported into Postgres: {', '.join(imported)}")
+    else:
+        console.print(f"Block log not imported yet; it waits in {block_log.path}")
 
 
 @app.command("reclassify")
@@ -393,8 +413,7 @@ def reclassify_cmd(config: Optional[Path] = ConfigOpt) -> None:
     """Re-apply keywords.yaml to stored articles."""
     cfg = load_config(config)
     try:
-        with run_lock(cfg.data_dir / ".run.lock"):
-            counts = asyncio.run(reclassify(cfg))
+        counts = asyncio.run(_locked(RUN, lambda: reclassify(cfg)))
     except RunInProgress as exc:
         console.print(f"[yellow]A scrape is running ({exc}); try again when it finishes.[/]")
         raise typer.Exit(1)

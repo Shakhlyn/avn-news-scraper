@@ -19,7 +19,6 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -32,8 +31,9 @@ from .config import Config, Source
 from .discover import Candidate
 from .discover.archive import ArchiveLayout, ArchiveReader, ArchiveResult, discover_layout, headline_text, period_window
 from .fetch import Fetcher
-from .lock import is_locked
-from .pipeline import (_PERMANENT_FAILURES, HostTurns, Judge, Progress, _fetch_one, _save, _write_run_log,
+from .state import StateStore
+from .lock import RUN, is_locked
+from .pipeline import (_PERMANENT_FAILURES, HostTurns, Judge, Progress, _fetch_one, _save,
                        as_downloaded)
 from .storage import PostgresStorage, Storage
 from .geo import about_bangladesh
@@ -227,8 +227,8 @@ class RunGate:
     """Holds the backfill back while the daily scrape or `avn run` holds the run lock,
     so the two never hit the same sites at once."""
 
-    def __init__(self, lock_path: Path, poll_seconds: float = 30.0):
-        self.lock_path = lock_path
+    def __init__(self, lock: str = RUN, poll_seconds: float = 30.0):
+        self.lock = lock
         self.poll = poll_seconds
         self._checked = 0.0
         self._pause: asyncio.Lock | None = None
@@ -241,7 +241,7 @@ class RunGate:
             if loop.time() - self._checked < 5:
                 return
             told = False
-            while await asyncio.to_thread(is_locked, self.lock_path):
+            while await is_locked(self.lock):
                 if not told:
                     log.info("a scrape is running; backfill paused until it ends")
                     told = True
@@ -286,8 +286,7 @@ async def run_backfill(cfg: Config, opts: BackfillOptions, transport: httpx.Asyn
     if untitled not in UNTITLED:
         raise ValueError(f"untitled must be one of {UNTITLED}")
     storage = await PostgresStorage.open(cfg.data_dir)
-    gate = gate or RunGate(cfg.data_dir / ".run.lock",
-                           float((cfg.settings.get("backfill") or {}).get("pause_poll_seconds", 30)))
+    gate = gate or RunGate(RUN, float((cfg.settings.get("backfill") or {}).get("pause_poll_seconds", 30)))
     classifier = await asyncio.to_thread(Classifier, cfg.keywords)
     layouts: dict[str, ArchiveLayout] = {}
     reader = ArchiveReader()
@@ -334,7 +333,7 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
 
     every = float((cfg.settings.get("backfill") or {}).get("progress_seconds", 300))
     async with Fetcher(_http_settings(cfg.settings, cfg.sources), transport=transport, sources=cfg.sources,
-                       cooldown_path=cfg.host_blocks_path, block_log=block_log) as fetcher, \
+                       state=StateStore(), block_log=block_log) as fetcher, \
             Progress(fetcher, every, by_id, most_left=3) as progress:
         reader.use(fetcher)
 
@@ -473,12 +472,10 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
              "backfill": {"period": period.label, "month": f"{period.start:%Y-%m}",
                           "from": start.isoformat(), "to": end.isoformat()},
              "dry_run": opts.dry_run, "sources": result.sources, "outcome": dict(result.outcome),
-             "http": http_stats, "block_log": str(block_log.path)}
+             "http": http_stats}
     if result.stopped:
         stats["hosts_stopped"] = result.stopped
     await sync_to_db(storage, cfg.block_log_dir)
     if not opts.dry_run:
         await storage.save_run(run_id, stats["started_at"], stats["finished_at"], stats)
-        name = f"{started.astimezone(tz):%Y-%m-%d_%H%M%S}_backfill-{period.label.replace('..', '_')}.json"
-        await asyncio.to_thread(_write_run_log, cfg.data_dir / "logs" / "runs" / name, stats)
     return result

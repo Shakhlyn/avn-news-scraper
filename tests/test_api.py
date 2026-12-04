@@ -301,20 +301,24 @@ def test_scrape_runs_once_at_a_time_and_reports(config, database, monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_a_failed_scrape_is_reported(config):
+async def test_a_failed_scrape_is_reported(config, database):
     async def boom(cfg, opts):
         raise RuntimeError("no network")
 
     scrapes = ScrapeManager(config, boom)
-    assert scrapes.start("manual")
+    assert await scrapes.start("manual")
     await wait_for_scrape(scrapes)
     assert scrapes.state["ok"] is False and scrapes.state["error"] == "no network"
 
 
-def test_a_scrape_elsewhere_blocks_the_service(config):
-    from avn_scraper.scraper.lock import run_lock
-    with run_lock(config.data_dir / ".run.lock"):
-        assert ScrapeManager(config, idle_run).start("manual") is False
+@pytest.mark.anyio
+async def test_a_scrape_elsewhere_blocks_the_service(config, database):
+    from avn_scraper.scraper.lock import RUN, run_lock
+    async with run_lock(RUN):
+        assert await ScrapeManager(config, idle_run).start("manual") is False
+    scrapes = ScrapeManager(config, idle_run)
+    assert await scrapes.start("manual") is True
+    await wait_for_scrape(scrapes)
 
 
 # schedule --------------------------------------------------------------------
@@ -345,7 +349,7 @@ class FakeScrapes:
     def __init__(self):
         self.running, self.started = False, []
 
-    def start(self, trigger):
+    async def start(self, trigger):
         self.started.append(trigger)
         return True
 

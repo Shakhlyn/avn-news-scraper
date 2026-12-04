@@ -132,8 +132,8 @@ avn backfill --status                  # what is done, partial, or left to retry
 - **Some outlets can't be backfilled:** those with no sitemap, or with sitemaps that carry no
   dates (many local papers). `--status` shows them as `no_archive`.
 
-Backfill runs are listed with the other runs, and each has its own log in
-`data/logs/runs/`, named after the period. The full rules are in
+Backfill runs are listed with the other runs in the `runs` table, with `stats.backfill`
+naming the period. The full rules are in
 [docs/scraping-rules.md](docs/scraping-rules.md#backfill-past-months-or-days-avn-backfill).
 
 ## Where the results are
@@ -199,12 +199,12 @@ every fix.
 | `Docker is not running` | Start Docker, then try again. |
 | `No avn-postgres container` | Do setup step 2. |
 | The service won't start and names `CORS_ORIGINS`, `ALLOWED_HOSTS` or `DB_POOL_MAX` | Your `.env` is missing that line. Copy it from `.env.example`. |
-| `... keeps refusing us ... none for 12 h` | That site blocked us, so it's left alone for 12 hours to protect our IP. This is normal. To retry sooner, delete its entry in `data/cache/host_blocks.json`. |
+| `... keeps refusing us ... none for 12 h` | That site blocked us, so it's left alone for 12 hours to protect our IP. This is normal. To retry sooner, delete its entry: `UPDATE scraper_state SET data = data - '<host>' WHERE name = 'host_blocks'`. |
 | `... is not answering ...` | The site timed out 5 times in a row and is skipped for this scrape only. |
 | Tests fail with `set TEST_DATABASE_URL` | Add it to `.env` (setup step 3), with the database running. |
 | A story you expected is missing | Check the outlet with `avn check-sources --sources <id> -v`, then the keywords. |
 
-The scrape's log is in `data/logs/runs/`, and every block is recorded in `data/logs/blocks/`.
+Each scrape's record is in the `runs` table, and every block in `block_log_events` (`avn block-report` sums them up).
 
 ## How it works
 
@@ -278,7 +278,7 @@ GitHub Actions or any VPS. Plain Cloudflare Workers can't run it.
 
 ```
 config/            settings.yaml, sources.yaml (outlets), keywords.yaml
-data/              raw pages, logs, caches (not in git)
+data/              raw pages, block-log staging files until imported (not in git)
 docs/              scraping-rules.md
 src/avn_scraper/
   cli.py           the `avn` command

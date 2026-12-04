@@ -13,7 +13,7 @@ from avn_scraper.scraper.backfill import BackfillOptions, Period, RunGate, parse
 from avn_scraper.scraper.config import Config, Source
 from avn_scraper.scraper.discover import Candidate
 from avn_scraper.scraper.discover.archive import headline_text, learn_layout, month_window
-from avn_scraper.scraper.lock import is_locked, run_lock
+from avn_scraper.scraper.lock import RUN, run_lock
 from avn_scraper.scraper.storage import PostgresStorage
 
 DHAKA = ZoneInfo("Asia/Dhaka")
@@ -95,13 +95,6 @@ def test_headline_text():
     assert has("https://www.atnnewstv.com/details/15981", title="সীমান্তে যুবক নিহত")
 
 
-def test_is_locked(tmp_path):
-    path = tmp_path / ".run.lock"
-    assert not is_locked(path)
-    with run_lock(path):
-        assert is_locked(path)
-    assert not is_locked(path)
-
 
 # -- end to end --------------------------------------------------------------
 
@@ -172,7 +165,7 @@ def make_config(tmp_path, keywords, untitled="download") -> Config:
 async def test_backfill_month_end_to_end(tmp_path, cfg, database):
     config = make_config(tmp_path, cfg.keywords)
     requests: Counter = Counter()
-    gate = RunGate(tmp_path / ".run.lock")
+    gate = RunGate()
     opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))])
 
     # A daily run once skipped the custody article as too old; the backfill must still take it.
@@ -214,7 +207,7 @@ async def test_backfill_untitled_skip_and_dry_run(tmp_path, cfg, database, caplo
     opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))], dry_run=True)
     with caplog.at_level(logging.INFO, logger="avn_scraper.scraper.backfill"):
         [result] = await run_backfill(config, opts, transport=make_archive_site(requests),
-                                      gate=RunGate(tmp_path / ".run.lock"))
+                                      gate=RunGate())
     assert [r["title"] for r in result.saved] == [BORDER]
     # The terminal gets the daily run's progress line, with what is saved and left.
     [done] = [r.message for r in caplog.records if r.message.startswith("download done:")]
@@ -256,7 +249,7 @@ async def test_a_slow_outlet_does_not_hold_back_another_outlets_downloads(tmp_pa
     opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))])
     with caplog.at_level(logging.INFO, logger="avn_scraper.scraper.backfill"):
         [result] = await run_backfill(config, opts, transport=httpx.MockTransport(handler),
-                                      gate=RunGate(tmp_path / ".run.lock"))
+                                      gate=RunGate())
 
     assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
     article_at = min(t for t, e in events if e == f"fast /national/article/101/{SLUG}")
@@ -285,7 +278,7 @@ async def test_an_outlet_whose_sitemap_index_raises_is_failed_not_a_crash(tmp_pa
                                  homepage="http://93.184.215.16/"))
     opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))])
     [result] = await run_backfill(config, opts, transport=make_archive_site(Counter()),
-                                  gate=RunGate(tmp_path / ".run.lock"))
+                                  gate=RunGate())
 
     assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
     broken = result.sources["broken"]
@@ -314,17 +307,16 @@ async def test_a_partial_outlet_says_why(tmp_path, cfg, database):
     config = make_config(tmp_path, cfg.keywords)
     opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))])
     [result] = await run_backfill(config, opts, transport=httpx.MockTransport(handler),
-                                  gate=RunGate(tmp_path / ".run.lock"))
+                                  gate=RunGate())
     fake = result.sources["fake"]
     assert (fake["status"], fake["partial_reason"]) == ("partial", "site stopped: blocks, cooldown or not answering")
 
 
 @pytest.mark.anyio
-async def test_gate_waits_for_the_daily_run(tmp_path):
+async def test_gate_waits_for_the_daily_run(database):
     import asyncio
-    lock = tmp_path / ".run.lock"
-    gate = RunGate(lock, poll_seconds=0.05)
-    with run_lock(lock):
+    gate = RunGate(poll_seconds=0.05)
+    async with run_lock(RUN):
         waiter = asyncio.create_task(gate.wait())
         await asyncio.sleep(0.2)
         assert not waiter.done()  # paused while the scrape holds the lock
@@ -483,7 +475,7 @@ def test_parse_periods_refuses_bad_days(spec):
 async def test_backfill_one_day_reads_only_that_day(tmp_path, cfg, database):
     config = make_config(tmp_path, cfg.keywords)
     requests: Counter = Counter()
-    gate = RunGate(tmp_path / ".run.lock")
+    gate = RunGate()
     day = Period(date(2025, 5, 3), date(2025, 5, 3))
     [result] = await run_backfill(config, BackfillOptions(periods=[day]), transport=make_archive_site(requests),
                                   gate=gate)

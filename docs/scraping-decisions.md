@@ -61,12 +61,31 @@ The guiding priorities, in order, when two rules pull against each other:
 
 ### 1.4 One scrape at a time (run lock)
 
-- **Rule:** `data/.run.lock`; a second scrape reports "already running" and stops.
+- **Rule:** a Postgres advisory lock `run` (taken by `avn run`, the service's scrape and
+  `avn reclassify`); a second scrape reports "already running", naming the holder's pid and
+  machine, and stops. Was `data/.run.lock` until 2026-11-29 (1.5).
 - **Why / problem before:** a manual run and the scheduled one could overlap. Each has its
   own `Fetcher` with its own per-site pacing, so two runs hit each site **twice** as often
   as the pacing promises, and double-store the same links.
 - **Cost:** a manual scrape has to wait for the nightly one.
 - **Evidence:** 8d9eb78.
+
+### 1.5 Nothing on disk that is never pushed to Postgres (2026-11-29)
+
+- **Rule:** a file under `data/` is kept only when it is a staging file that is later
+  imported into Postgres in one batch. The block-log JSONL is the one case: written during the
+  scrape, imported at its end, then deleted (7.7). Everything else moved to Postgres:
+  the caches (`data/cache/*.json`) to `scraper_state`; the locks (`.run.lock`,
+  `.backfill.lock`) to advisory locks, released when the holder's connection closes, so a
+  dead run frees them at once; the block pages to `block_log_events.sample_html`. Dropped:
+  the run-log JSON (`data/logs/runs/`, a copy of the `runs` row written after it) and the
+  block-log Parquet files (nothing read them back; Postgres is the analysis store), with
+  `pyarrow`. Raw pages stay on disk (not in scope).
+- **Why / problem before:** these files were the only copy of state, or a second copy nobody
+  read, on one machine's disk: lost with the disk, invisible to the API, and a lock only
+  worked between processes on the same machine.
+- **Cost:** the caches and locks need Postgres. A scrape already fails without it; a cache
+  that can't be read starts empty (extra requests, never a failed run).
 
 ---
 
@@ -173,7 +192,7 @@ The guiding priorities, in order, when two rules pull against each other:
 ### 3.1 Read page by page until the window, the previous run, or the end
 
 - **Rule:** follow "next page" until (a) most dated items are older than the window, (b) at
-  least half the page's links were seen by an earlier run (`listing_seen.json`, kept 4 days),
+  least half the page's links were seen by an earlier run (`scraper_state` `listing_seen`, kept 4 days),
   (c) no next page, or (d) a cap.
 - **Why / problem before:** reading only the first page of a tab lost stories on busy days,
   when a tab moves more than a page in 24 hours. Reading a fixed number of pages either wasted
@@ -443,11 +462,11 @@ either a lost story (read as too old) or old news shown as new.
 ### 7.3 Block answers slow the site down, then stop it, then cool it down for 12 h
 
 - **Rule:** 403/429/challenge → next request 10 s, then 20 s later; 3 in a row → no more
-  requests this run; then 12-hour cooldown in `host_blocks.json`, respected by runs, dry runs
+  requests this run; then 12-hour cooldown in `scraper_state` `host_blocks`, respected by runs, dry runs
   and `check-sources`. `Retry-After` honoured; over 120 s → stop at once.
 - **Why / problem before:** before 2026-11-18 a refusing site kept getting requests, and each
-  refusal makes a firewall more likely to escalate to an IP ban. The cooldown is saved to disk
-  because the next test run, minutes later, would otherwise hit the same site again.
+  refusal makes a firewall more likely to escalate to an IP ban. The cooldown is saved (Postgres since
+  2026-11-29) because the next test run, minutes later, would otherwise hit the same site again.
 - **Cost:** a site that blocked by mistake is lost for 12 hours.
 - **Evidence:** df259af, ticket-016.
 
@@ -475,11 +494,13 @@ either a lost story (read as too old) or old news shown as new.
 - **Why:** a crawl to "see if it's fixed" against a site that just blocked us is exactly the
   pattern that turns a block into a ban.
 
-### 7.7 Permanent block log, written to files first and to Postgres at the end
+### 7.7 Permanent block log, written to a staging file first and to Postgres at the end
 
 - **Rule:** every failure (block, timeout, 5xx, breaker stop) goes to
-  `data/logs/blocks/<Dhaka date>/<time>_<mode>.jsonl` plus Parquet; imported to Postgres in
-  one transaction after the scrape; never deleted.
+  `data/logs/blocks/<Dhaka date>/<time>_<mode>.jsonl`, the first 2 block pages per host
+  inside it; imported to Postgres in one transaction after the scrape, then the file is
+  deleted. *Replaced 2026-11-29:* Parquet files beside it, block pages as separate HTML
+  files, and files kept forever (1.5).
 - **Why / problem before:** after a block we couldn't tell what we'd sent, how fast, or what
   the site answered. Without history, every pacing change is a guess. Files first, so a
   database problem can't lose or stall the log; anything not imported catches up next run.
@@ -780,3 +801,4 @@ either a lost story (read as too old) or old news shown as new.
 | 2026-11-24 | WordPress sitemap files read newest first down to the period | Binary search for the period, then read back | 9.10 |
 | 2026-11-24 | Backfill reads every outlet's sitemaps, then downloads | Each outlet's downloads start when its sitemaps are read | 9.11 |
 | 2026-11-29 | CSV/Excel exports rebuilt after every run | No exports; Postgres only | 6.6 |
+| 2026-11-29 | Caches, locks, run logs, Parquet and block pages in `data/` | Postgres; block-log JSONL only as a staging file, deleted after import | 1.4, 1.5, 7.7 |

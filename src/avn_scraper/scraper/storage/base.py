@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterable
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from ..classify import Match
@@ -70,6 +70,14 @@ class Storage(ABC):
     @abstractmethod
     async def save_block_log(self, parsed: dict[str, Any]) -> None:
         """Store one parsed block-log file (blocklog.parse_file) in one transaction."""
+
+    @abstractmethod
+    async def save_block_samples(self, run_id: str, samples: dict[str, str]) -> None:
+        """Block pages of an imported run, by the event's `sample` name, into sample_html."""
+
+    @abstractmethod
+    async def block_log_lines(self, since: date) -> list[dict[str, Any]]:
+        """Every block-log line of the runs from scrape date `since` on, oldest run first."""
 
     @abstractmethod
     async def query_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:

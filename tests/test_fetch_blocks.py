@@ -9,6 +9,7 @@ import httpx
 
 from avn_scraper.scraper import fetch
 from avn_scraper.scraper.fetch import Fetcher
+from avn_scraper.scraper.state import MemoryState
 
 SETTINGS = {"respect_robots": False, "per_host_delay": 0, "per_host_jitter": 0, "retries": 0,
             "impersonate_delay": 0, "block_threshold": 3}
@@ -58,19 +59,20 @@ def test_breaker_stops_host_after_repeated_challenges(tmp_path, monkeypatch):
 
     async def go(f):
         return [await f.get(f"https://93.184.216.34/{i}") for i in range(10)], f
-    results, f = _run(go, handler, cooldown_path=tmp_path / "blocks.json")
+    state = MemoryState()
+    results, f = _run(go, handler, state=state)
     assert results == [None] * 10
     assert len(calls) == 3  # the 4th..10th requests were never sent
     assert f.failures["https://93.184.216.34/0"] == "blocked_challenge"
     assert f.failures["https://93.184.216.34/9"] == "host_blocked"
-    saved = json.loads((tmp_path / "blocks.json").read_text())
+    saved = state.data["host_blocks"]
     assert "93.184.216.34" in saved and "challenge" in saved["93.184.216.34"]["reason"]
 
 
 def test_cooldown_skips_host_on_next_run(tmp_path, monkeypatch):
     _no_sleep(monkeypatch)
-    path = tmp_path / "blocks.json"
-    _run(lambda f: f._stop_host("93.184.216.34", "test"), cooldown_path=path)
+    state = MemoryState()
+    _run(lambda f: f._stop_host("93.184.216.34", "test"), state=state)
     calls = []
 
     def handler(request):
@@ -79,17 +81,16 @@ def test_cooldown_skips_host_on_next_run(tmp_path, monkeypatch):
 
     async def go(f):
         return await f.get("https://93.184.216.34/a"), await f.get("https://1.1.1.1/b"), f.stopped_hosts()
-    blocked, other, stopped = _run(go, handler, cooldown_path=path)
+    blocked, other, stopped = _run(go, handler, state=state)
     assert blocked is None and other is not None
     assert len(calls) == 1  # only the other host was asked
     assert "93.184.216.34" in stopped
 
 
-def test_expired_cooldown_is_dropped(tmp_path):
-    path = tmp_path / "blocks.json"
-    path.write_text(json.dumps({"93.184.216.34": {"until": "2020-01-01T00:00:00+00:00", "reason": "old"}}))
-    cd = fetch.HostCooldowns(path)
-    cd.load()
+def test_expired_cooldown_is_dropped():
+    state = MemoryState({"host_blocks": {"93.184.216.34": {"until": "2020-01-01T00:00:00+00:00", "reason": "old"}}})
+    cd = fetch.HostCooldowns(state)
+    asyncio.run(cd.load())
     assert cd.entries == {}
 
 
@@ -157,7 +158,7 @@ def test_long_retry_after_stops_host(tmp_path, monkeypatch):
 
     async def go(f):
         return [await f.get(f"https://93.184.216.34/{i}") for i in range(3)], f.stopped_hosts()
-    out, stopped = _run(go, handler, settings={"retries": 2}, cooldown_path=tmp_path / "b.json")
+    out, stopped = _run(go, handler, settings={"retries": 2}, state=MemoryState())
     assert len(calls) == 1 and "93.184.216.34" in stopped
 
 
@@ -286,22 +287,12 @@ def test_block_log_keeps_failures_not_successes(tmp_path, monkeypatch):
     assert block["source"] == "paper" and block["purpose"] == "article"
     assert block["host_seq"] == 3 and block["ok_before"] == 2 and block["blocks_before"] == 0
     assert block["headers"]["cf_colo"] == "DAC" and block["title"] == "Just a moment..."
-    assert (path.with_suffix("") / "blocked" / block["sample"]).exists()
+    assert block["sample_html"].startswith("<!-- https://93.184.216.34/2 | HTTP 403") and "Just a moment" in block["sample_html"]
     host = events[2]["hosts"]["93.184.216.34"]
     assert host["requests"] == 5 and host["ok"] == 3 and host["blocks"] == {"challenge": 1}
     assert host["first_block_seq"] == 3 and host["statuses"]["404"] == 1
     assert events[0]["sources"][0]["id"] == "paper"
     assert all(e["scrape_date"] == "2026-11-18" for e in events)
-    import datetime as dt
-
-    import pyarrow.parquet as pq
-    table = pq.read_table(blog.events_path)
-    rows = table.to_pylist()
-    assert len(rows) == 1 and rows[0]["block"] == "challenge" and rows[0]["cf_colo"] == "DAC"
-    assert rows[0]["scrape_date"] == dt.date(2026, 11, 18) and rows[0]["purpose"] == "article"
-    assert rows[0]["status"] == 403 and rows[0]["host_seq"] == 3 and rows[0]["ts"].tzinfo is not None
-    hosts = pq.read_table(blog.hosts_path).to_pylist()
-    assert hosts[0]["requests"] == 5 and hosts[0]["challenge"] == 1 and abs(hosts[0]["block_rate"] - 0.2) < 1e-6
 
 
 def test_block_log_records_stop_and_skips(tmp_path, monkeypatch):
@@ -312,7 +303,7 @@ def test_block_log_records_stop_and_skips(tmp_path, monkeypatch):
     async def go(f):
         for i in range(5):
             await f.get(f"https://93.184.216.34/{i}")
-    _run(go, lambda r: httpx.Response(429), block_log=blog, cooldown_path=tmp_path / "b.json")
+    _run(go, lambda r: httpx.Response(429), block_log=blog, state=MemoryState())
     events = _events(blog.path)
     kinds = [e["event"] for e in events]
     assert kinds.count("request") == 3 and kinds.count("host_stopped") == 1
@@ -352,12 +343,12 @@ def test_dead_host_stopped_after_repeated_timeouts_without_cooldown(tmp_path, mo
         dead = [await f.get(f"https://93.184.216.34/{i}") for i in range(10)]
         return dead, await f.get("https://1.1.1.1/other"), f
     dead, other, f = _run(go, handler, settings={"retries": 1, "error_threshold": 5},
-                          cooldown_path=tmp_path / "blocks.json", block_log=blog)
+                          state=(state := MemoryState()), block_log=blog)
     assert dead == [None] * 10 and other is not None
     assert calls.count("93.184.216.34") == 5  # 2 pages x 2 tries, then 1 try of the 3rd page
     assert f.failures["https://93.184.216.34/9"] == "host_blocked"
     assert "ReadTimeout" in f.stopped_hosts()["93.184.216.34"]
-    assert not (tmp_path / "blocks.json").exists() or "93.184.216.34" not in (tmp_path / "blocks.json").read_text()
+    assert "93.184.216.34" not in state.data.get("host_blocks", {})
     stop = next(e for e in _events(blog.path) if e["event"] == "host_stopped")
     assert stop["host"] == "93.184.216.34" and stop["until"] is None
 
@@ -378,7 +369,7 @@ def test_an_answer_resets_the_network_error_count(monkeypatch):
     assert stopped == {}
 
 
-def test_block_report_reads_the_logs(tmp_path, monkeypatch):
+def test_block_report_reads_the_logs(tmp_path, monkeypatch, database):
     _no_sleep(monkeypatch)
     import shutil
     from pathlib import Path
@@ -402,7 +393,7 @@ def test_block_report_reads_the_logs(tmp_path, monkeypatch):
     result = CliRunner().invoke(app, ["block-report", "--config", str(cfg_dir)])
     assert result.exit_code == 0, result.output
     assert "93.184.216.34" in result.output and "challenge" in result.output and "tab" in result.output
-    assert Path(blog.path).exists()
+    assert not Path(blog.path).exists()  # imported into Postgres first, then deleted
 
 
 def test_scrape_date_is_the_dhaka_day(tmp_path):
@@ -419,7 +410,7 @@ def _write_finished_log(tmp_path, monkeypatch, run_id="20261118T030000Z"):
         for i in range(4):
             await f.get(f"https://93.184.216.34/{i}", "tab")
     _run(go, lambda r: httpx.Response(403, headers={"cf-mitigated": "challenge"}, content=CHALLENGE),
-         block_log=blog, cooldown_path=tmp_path / "b.json")
+         block_log=blog, state=MemoryState())
     return blog
 
 
@@ -456,32 +447,48 @@ def test_block_logs_imported_into_postgres_once(tmp_path, monkeypatch, database)
     assert hosts[0]["blocked"] == 3 and hosts[0]["stopped"]
     assert [e["event"] for e in events] == ["request", "request", "request", "host_stopped"]
     assert events[0]["purpose"] == "tab" and events[0]["status"] == 403
-    import pyarrow.parquet as pq
-    assert len(events) == pq.read_metadata(blog.events_path).num_rows
+    assert "Just a moment" in events[0]["sample_html"] and events[2]["sample_html"] is None  # 2 per host
+    assert "sample_html" not in run["raw"][1]  # kept once, in block_log_events
+    assert not blog.path.exists() and not blog.path.parent.exists()  # staging file gone once imported
 
 
-def test_parquet_files_read_together_across_runs(tmp_path, monkeypatch):
+def test_files_from_older_versions_are_imported_with_their_pages_and_removed(tmp_path, monkeypatch, database):
     _no_sleep(monkeypatch)
-    import pyarrow.dataset as ds
-    _write_finished_log(tmp_path, monkeypatch, "20261117T030000Z")
-    _write_finished_log(tmp_path / "b", monkeypatch, "20261118T030000Z")  # separate cooldown file
-    for p in (tmp_path / "b").glob("2026-11-18"):
-        p.rename(tmp_path / "2026-11-18")
-    table = ds.dataset(sorted(map(str, tmp_path.glob("*/*_events.parquet")))).to_table()
-    assert table.num_rows == 8 and set(table.column("scrape_date").to_pylist()) == {
-        __import__("datetime").date(2026, 11, 17), __import__("datetime").date(2026, 11, 18)}
+    from avn_scraper.scraper.blocklog import sync_to_db
+    from avn_scraper.scraper.storage import PostgresStorage
+    blog = _write_finished_log(tmp_path, monkeypatch)
+    # How an older version left it: the page in blocked/, its name in `sample`, Parquet beside it.
+    lines = [json.loads(line) for line in blog.path.read_text().splitlines()]
+    for e in lines:
+        if e.pop("sample_html", None):
+            e["sample"] = "page_1_403.html"
+    blog.path.write_text("\n".join(json.dumps(e) for e in lines) + "\n")
+    (blog.path.with_suffix("") / "blocked").mkdir(parents=True)
+    (blog.path.with_suffix("") / "blocked" / "page_1_403.html").write_text("<html>old page</html>")
+    blog.path.with_name(blog.path.stem + "_events.parquet").write_bytes(b"PAR1")
+
+    async def go():
+        storage = await PostgresStorage.open(tmp_path)
+        try:
+            await sync_to_db(storage, tmp_path)
+            return await storage.query_all("SELECT sample_html FROM block_log_events WHERE sample_html IS NOT NULL")
+        finally:
+            await storage.close()
+    assert asyncio.run(go())[0]["sample_html"] == "<html>old page</html>"
+    assert list(tmp_path.iterdir()) == []
 
 
-def test_run_without_failures_still_writes_typed_files(tmp_path, monkeypatch):
-    _no_sleep(monkeypatch)
-    import pyarrow.parquet as pq
-    from avn_scraper.scraper.blocklog import EVENTS_SCHEMA, BlockLog
-    blog = BlockLog.for_run(tmp_path, "20261118T030000Z", "check-sources")
-    _run(lambda f: f.get("https://93.184.216.34/x"), lambda r: httpx.Response(200, content=b"<html>ok</html>"),
-         block_log=blog)
-    events = pq.read_table(blog.events_path)
-    assert events.num_rows == 0 and events.schema.equals(EVENTS_SCHEMA)
-    assert pq.read_table(blog.hosts_path).to_pylist()[0]["ok"] == 1
+def test_state_store_round_trip_and_postgres_down(database, monkeypatch, caplog):
+    from avn_scraper.scraper.state import StateStore
+
+    async def go():
+        await StateStore().save("listing_seen", {"paper": {"1": 1.0}})
+        return await StateStore().load("listing_seen")
+    assert asyncio.run(go()) == {"paper": {"1": 1.0}}
+    down = StateStore("postgresql://nobody@127.0.0.1:1/none")
+    assert asyncio.run(down.load("listing_seen")) == {}
+    asyncio.run(down.save("listing_seen", {}))  # a warning, not an error
+    assert "not saved" in caplog.text
 
 
 # --- hard deadline per request -------------------------------------------------------------
@@ -593,6 +600,6 @@ def test_run_wide_strikes_stop_a_site_whose_blocks_are_not_in_a_row(tmp_path, mo
     async def go(f):
         return [await f.get(f"https://93.184.216.34/{i}") for i in range(5)], f.stopped_hosts()
     out, stopped = _run(go, handler, settings={"block_threshold": 2, "block_strikes_reset": False},
-                        cooldown_path=tmp_path / "blocks.json")
+                        state=MemoryState())
     assert len(calls) == 3  # stopped at the 2nd block although an answer came between
     assert "this run" in stopped["93.184.216.34"]

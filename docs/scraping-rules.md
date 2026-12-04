@@ -89,8 +89,8 @@ Each tab (and the print edition) is read page by page, following its "next page"
    again; the rest go on to classification. A run counts them as `probed_old_remembered`. Once the links are filtered, the probed
    page of every link that won't be downloaded (known, off-topic, foreign) is dropped too.
 2. **Previous run reached**: at least half of the page's links were already seen by an
-   earlier run (`data/cache/listing_seen.json`), kept 4 days. Since the job runs every
-   24 hours, that is where the last run stopped. Dry runs and `check-sources` never update this file.
+   earlier run (Postgres `scraper_state` row `listing_seen`), kept 4 days. Since the job runs every
+   24 hours, that is where the last run stopped. Dry runs and `check-sources` never update it.
 3. **All below the outlet's id floor** (`id_order` outlets only, see below): every article
    number on the page is below the floor, so the page holds only old stories. Links also on
    the homepage don't count. One number above the floor keeps paging going.
@@ -156,7 +156,7 @@ The very first run has no memory yet, so tabs without dates are read to the page
   downloaded (`wp_unlisted_skipped`), and tab pages are judged by the list instead of date
   probes. Links of another shape (pages, other post types) are read the usual way. A refusal
   (robots.txt, 401/403/429, challenge, not a post list) on the first request means no list for
-  that outlet for `wp_list.recheck_days` (30), in `data/cache/wp_api.json`; no retries. A run
+  that outlet for `wp_list.recheck_days` (30), in `scraper_state` row `wp_api`; no retries. A run
   shows `wp_list` (`trusted`, `not used`, `refused`) and `wp_dated` in each outlet's counts.
   `wp_list: false` on an outlet turns it off.
 - **Keyword pre-filter (off)**: `prefilter: true` in `settings.yaml` (or `avn run --prefilter`)
@@ -240,9 +240,10 @@ A banned IP also stops every later test, so the scraper backs off before a site 
   A 429 waits out its `Retry-After`.
 - **Stop:** after `block_threshold` (3) block answers in a row, the site gets no more
   requests this run. A 429 asking to wait more than `max_retry_after` (120 s) stops it at once.
-- **Cooldown:** a stopped site is saved in `data/cache/host_blocks.json` and left alone for
-  `block_cooldown_hours` (12). `avn run`, dry runs and `check-sources` all skip it and print
-  "Not fetched". Delete its entry to retry sooner, but only after fixing the cause.
+- **Cooldown:** a stopped site is saved in Postgres (`scraper_state` row `host_blocks`) and left
+  alone for `block_cooldown_hours` (12). `avn run`, dry runs and `check-sources` all skip it and
+  print "Not fetched". Delete its entry to retry sooner, but only after fixing the cause:
+  `UPDATE scraper_state SET data = data - '<host>' WHERE name = 'host_blocks'`.
 - A challenge or 429 is temporary (the site refused us, not the page), so those articles
   retry next run. A plain 403 stays a permanent failure for that page.
 - **Chrome fingerprint:** Cloudflare challenges Python HTTP clients by their TLS fingerprint
@@ -263,26 +264,24 @@ A banned IP also stops every later test, so the scraper backs off before a site 
   (60 s), national and regional apart: outlets scanned or articles downloaded so far out of
   the total and requests sent, then failed attempts, sites stopped, and time taken. A full run takes about 40 min at near 0% CPU, and
   the block log only records failures, so this line is how to tell slow from stuck.
-- **Block log (permanent):** successful requests are only counted. Each scrape (run,
-  dry run, `check-sources`) writes, in a folder named after the scrape's day in Asia/Dhaka:
-  - `data/logs/blocks/2026-11-18/085935_run.jsonl`: the complete record. It holds
-    `run_start` (window, machine, git commit, settings), one `request` line per block,
-    timeout/connection error or 5xx, `host_stopped` when the breaker trips, and a
-    `run_end` per-host summary;
-  - `085935_run_events.parquet`: one typed row per failure, and
-    `085935_run_hosts.parquet`: one row per host (requests, ok, blocked, block_rate). Parquet
-    is the analysis format: columnar, typed and compressed. DuckDB, pandas and Polars read all
-    runs at once, e.g. `SELECT host, block, count(*) FROM 'data/logs/blocks/*/*_events.parquet'
-    GROUP BY ALL`;
-  - `085935_run/blocked/`: the first 2 block pages per host.
-
-  The time in the name is the start time in Dhaka, as in `data/logs/runs/2026-11-18_085935.json`.
-  Every line also has `scrape_date` and `run_id` (UTC start). Nothing is written to Postgres
-  during a scrape. At its end, every finished file not yet imported goes in, in one
-  transaction: `block_log_runs` gets the whole file in `raw`, `block_log_hosts` gets the
-  per-host summary, and `block_log_events` gets one row per failure (the table to analyse).
-  If Postgres is down, the next scrape or `avn sync-block-logs` imports it. Files are never
-  deleted. `avn block-report [--days N] [--host H]` summarises the files.
+- **Block log (permanent, in Postgres):** successful requests are only counted. Each scrape
+  (run, dry run, `check-sources`, backfill) appends to a staging file named after the scrape's
+  day and start time in Asia/Dhaka, `data/logs/blocks/2026-11-18/085935_run.jsonl`. It holds
+  `run_start` (window, machine, git commit, settings), one `request` line per block,
+  timeout/connection error or 5xx (the first 2 block pages per host in `sample_html`),
+  `host_stopped` when the breaker trips, and a `run_end` per-host summary. Every line also
+  has `scrape_date` and `run_id` (UTC start). Nothing is written to Postgres during a scrape.
+  At its end, every finished file not yet imported goes in, in one transaction, and is then
+  deleted: `block_log_runs` gets every line in `raw`, `block_log_hosts` the per-host summary,
+  and `block_log_events` one row per failure with its block page (the table to analyse). If
+  Postgres is down the file stays, and the next scrape or `avn sync-block-logs` imports it.
+  `avn block-report [--days N] [--host H]` summarises what is in Postgres.
+- **Run record:** each run's stats go to the `runs` table only (no JSON file).
+- **Caches between runs** live in Postgres, table `scraper_state`, one row each: `endpoints`
+  (feeds and sitemaps found per outlet), `listing_seen`, `wp_api`, `host_blocks`. Each read
+  or write uses a short connection of its own; if Postgres can't be reached the run starts
+  with an empty cache and skips the save, with a warning (costs extra requests, never the
+  run).
 - To diagnose a site, probe it with a handful of spaced requests, never a crawl: a 403 with
   `cf-mitigated: challenge` means try `fetch: impersonate`; a challenge even then needs a
   real browser (not built); a timeout or 403 only from one machine means an IP block.
@@ -355,8 +354,8 @@ avn backfill --status                 # what is done, partial, left to retry
   stopped, the 3 outlets with the most left and time taken. The `N candidates, K known, M to
   download` line comes when the last outlet's sitemaps are read. Each period ends with a
   `download done:` line. `--status` shows a period only once it ends.
-- **Next to the daily run:** a backfill has its own lock (`data/.backfill.lock`, one at a time).
-  While the daily scrape or `avn run` holds the run lock it pauses, so the two never hit a
+- **Next to the daily run:** a backfill has its own lock (Postgres advisory lock `backfill`,
+  one at a time). While the daily scrape or `avn run` holds the run lock it pauses, so the two never hit a
   site together. Backfill runs are saved in `runs` with `stats.backfill`, and never count as
   the daily run (the scheduler ignores them).
 - **Outlets without dates are skipped:** many local outlets' sitemaps list articles with no

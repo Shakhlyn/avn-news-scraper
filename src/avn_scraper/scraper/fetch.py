@@ -15,7 +15,7 @@ would also stop every later test), so:
 - after `block_threshold` block answers in a row (403, 429, a bot-challenge page; the
   backfill counts every block in the run, `block_strikes_reset: false`)
   the site is not asked again this run, and it is put on a cooldown saved in
-  `data/cache/host_blocks.json`, so later runs and `check-sources` skip it too.
+  Postgres (`scraper_state` row `host_blocks`), so later runs and `check-sources` skip it too.
 
 Outlets whose bot protection rejects the TLS fingerprint of Python clients use
 `fetch: impersonate` (sources.yaml): their requests go through curl_cffi with a
@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-import json
 import logging
 import random
 import re
@@ -37,8 +36,7 @@ from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
@@ -47,6 +45,9 @@ from curl_cffi.curl import CurlError
 from curl_cffi.requests import AsyncSession
 
 from .blocklog import BlockLog
+
+if TYPE_CHECKING:
+    from .state import StateStore
 
 log = logging.getLogger(__name__)
 
@@ -175,22 +176,21 @@ def _retry_after(resp: httpx.Response) -> float | None:
 
 
 class HostCooldowns:
-    """Sites that blocked us, left alone until a set time. Kept in a small JSON file."""
+    """Sites that blocked us, left alone until a set time. Kept in Postgres (scraper_state,
+    STATE_NAME) through `store`; None keeps them for this run only."""
 
-    def __init__(self, path: Path | None):
-        self.path = path
+    STATE_NAME = "host_blocks"
+
+    def __init__(self, store: StateStore | None):
+        self.store = store
         self.entries: dict[str, dict[str, str]] = {}
 
-    def load(self) -> None:
-        if not self.path or not self.path.exists():
+    async def load(self) -> None:
+        if not self.store:
             return
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            log.warning("ignoring unreadable %s", self.path)
-            return
+        data = await self.store.load(self.STATE_NAME)
         now = datetime.now(timezone.utc)
-        for host, entry in (data.items() if isinstance(data, dict) else []):
+        for host, entry in data.items():
             try:
                 if datetime.fromisoformat(entry["until"]) > now:
                     self.entries[host] = entry
@@ -207,18 +207,14 @@ class HostCooldowns:
         until = datetime.now(timezone.utc) + timedelta(hours=hours)
         self.entries[host] = {"until": until.isoformat(timespec="seconds"), "reason": reason}
 
-    def save(self) -> None:
-        if not self.path:
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.entries, indent=1, sort_keys=True), encoding="utf-8")
-        tmp.replace(self.path)
+    async def save(self) -> None:
+        if self.store:
+            await self.store.save(self.STATE_NAME, self.entries)
 
 
 class Fetcher:
     def __init__(self, http_settings: dict, transport: httpx.AsyncBaseTransport | None = None, *,
-                 sources: Iterable[Any] = (), cooldown_path: Path | None = None,
+                 sources: Iterable[Any] = (), state: StateStore | None = None,
                  curl_session: Any = None, block_log: BlockLog | None = None):
         s = http_settings
         self._http_settings = dict(s)
@@ -273,7 +269,7 @@ class Fetcher:
         self._strikes: Counter[str] = Counter()  # block answers (in a row, or in the run), per host
         self._errors_in_row: Counter[str] = Counter()  # timeouts / connection errors in a row, per host
         self._stopped: dict[str, str] = {}  # host -> why it is not asked again this run
-        self.cooldowns = HostCooldowns(cooldown_path)
+        self.cooldowns = HostCooldowns(state)
         self.stats: Counter[str] = Counter()
         self.failures: dict[str, str] = {}  # url -> reason, for the run log
         self._host_seq: Counter[str] = Counter()  # requests sent per host this run
@@ -281,7 +277,7 @@ class Fetcher:
         self._failed_attempts = 0
 
     async def __aenter__(self) -> Fetcher:
-        await asyncio.to_thread(self.cooldowns.load)
+        await self.cooldowns.load()
         for host, entry in self.cooldowns.entries.items():
             log.warning("%s is on a block cooldown until %s (%s); not fetching it",
                         host, entry["until"], entry.get("reason"))
@@ -527,8 +523,9 @@ class Fetcher:
         if self.block_log:
             self.block_log.host_stopped(host, reason, self.cooldowns.until(host), self._strikes[host])
         log.warning("%s keeps refusing us (%s): no more requests to it this run, and none for %g h "
-                    "(delete it from %s to retry sooner)", host, reason, self.cooldown_hours, self.cooldowns.path)
-        await asyncio.to_thread(self.cooldowns.save)
+                    "(delete it from scraper_state '%s' to retry sooner)", host, reason, self.cooldown_hours,
+                    HostCooldowns.STATE_NAME)
+        await self.cooldowns.save()
 
     async def _note_block(self, host: str, kind: str, url: str) -> None:
         self.stats[f"block_{kind}"] += 1
@@ -641,7 +638,7 @@ class Fetcher:
                 fields["final_url"] = str(resp.url)
         if kind:
             fields.update(block=kind, strikes=self._strikes[host] + 1, title=_page_title(resp.content),
-                          sample=await self.block_log.save_sample(host, url, resp.status_code, resp.content))
+                          sample_html=self.block_log.sample(host, url, resp.status_code, resp.content))
         self.block_log.request(host, outcome, **fields)
         await self.block_log.maybe_flush()
 

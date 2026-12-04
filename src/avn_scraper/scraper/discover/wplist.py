@@ -19,7 +19,6 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from urllib.parse import unquote, urljoin
 
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
@@ -69,15 +68,14 @@ class WpList:
 
 
 class WpApiCache:
-    """Outlets whose post list was refused, so it isn't asked again for `recheck_days`."""
+    """Outlets whose post list was refused, so it isn't asked again for `recheck_days`.
+    Kept in Postgres (scraper_state, STATE_NAME); `data` is what was loaded from there."""
 
-    def __init__(self, path: Path, recheck_days: float = 30):
-        self.path = path
+    STATE_NAME = "wp_api"
+
+    def __init__(self, data: dict | None, recheck_days: float = 30):
         self.recheck = timedelta(days=recheck_days)
-        try:
-            self.data: dict[str, dict] = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            self.data = {}
+        self.data: dict[str, dict] = data or {}
 
     def refused(self, source_id: str) -> bool:
         entry = self.data.get(source_id)
@@ -87,10 +85,6 @@ class WpApiCache:
 
     def refuse(self, source_id: str, why: str) -> None:
         self.data[source_id] = {"why": why, "checked": datetime.now(timezone.utc).isoformat()}
-
-    def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
 
 
 def _parse(text: str) -> list[tuple[str, datetime]] | None:

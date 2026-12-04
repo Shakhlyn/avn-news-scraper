@@ -97,11 +97,11 @@ def _site(requests: Counter, *, api_status: int = 200, homepage_shows_newest: bo
 
 def _discover(tmp_path, transport):
     source = Source(id="wp", name="WP", language="bn", type="regional", homepage=SITE + "/")
-    wp_cache = WpApiCache(tmp_path / "wp_api.json")
+    wp_cache = WpApiCache({})
 
     async def go():
         async with Fetcher({"respect_robots": False, "per_host_delay": 0, "retries": 0}, transport=transport) as f:
-            return await discover_source(f, source, CUTOFF, EndpointCache(tmp_path / "e.json", 7),
+            return await discover_source(f, source, CUTOFF, EndpointCache({}, 7),
                                          {"date_probe": 3}, None, None, wp_cache, {})
     return asyncio.run(go()), wp_cache
 
@@ -135,13 +135,13 @@ def test_refused_list_is_not_asked_again_and_the_outlet_is_read_the_usual_way(tm
     assert any(requests[f"/old-tab-{i}/"] for i in range(4))
 
     requests.clear()
-    cache.save()
+    saved = dict(cache.data)  # what the run saves to scraper_state
     source = Source(id="wp", name="WP", language="bn", type="regional", homepage=SITE + "/")
 
     async def again():
         async with Fetcher({"respect_robots": False, "per_host_delay": 0, "retries": 0},
                            transport=_site(requests)) as f:
-            return await discover_source(f, source, CUTOFF, EndpointCache(tmp_path / "e.json", 7),
-                                         {"date_probe": 3}, None, None, WpApiCache(tmp_path / "wp_api.json"), {})
+            return await discover_source(f, source, CUTOFF, EndpointCache({}, 7),
+                                         {"date_probe": 3}, None, None, WpApiCache(saved), {})
     asyncio.run(again())
     assert requests["/wp-json/wp/v2/posts"] == 0  # remembered for recheck_days

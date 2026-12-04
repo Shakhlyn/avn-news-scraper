@@ -61,10 +61,6 @@ class Config:
         return self.settings.get("timezone", "Asia/Dhaka")
 
     @property
-    def host_blocks_path(self) -> Path:
-        return self.data_dir / "cache" / "host_blocks.json"
-
-    @property
     def block_log_dir(self) -> Path:
         return self.data_dir / "logs" / "blocks"
 

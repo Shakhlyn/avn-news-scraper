@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..config import Source
@@ -42,15 +40,14 @@ class SourceResult:
 
 
 class EndpointCache:
-    """Remembers auto-discovered feed/sitemap URLs per source for a few days."""
+    """Remembers auto-discovered feed/sitemap URLs per source for a few days.
+    Kept in Postgres (scraper_state, STATE_NAME); `data` is what was loaded from there."""
 
-    def __init__(self, path: Path, max_age_days: int):
-        self.path = path
+    STATE_NAME = "endpoints"
+
+    def __init__(self, data: dict | None, max_age_days: int):
         self.max_age = timedelta(days=max_age_days)
-        try:
-            self.data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            self.data = {}
+        self.data = data or {}
 
     def get(self, source_id: str) -> dict | None:
         entry = self.data.get(source_id)
@@ -66,22 +63,17 @@ class EndpointCache:
     def clear(self, source_id: str) -> None:
         self.data.pop(source_id, None)
 
-    def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), encoding="utf-8")
-
 
 class ListingMemory:
-    """Article ids seen on section pages per source, so paging stops where the last run reached."""
+    """Article ids seen on section pages per source, so paging stops where the last run reached.
+    Kept in Postgres (scraper_state, STATE_NAME); `data` is what was loaded from there."""
 
-    def __init__(self, path: Path, keep_days: int = 4):
-        self.path = path
+    STATE_NAME = "listing_seen"
+
+    def __init__(self, data: dict | None, keep_days: int = 4):
         self.keep = timedelta(days=keep_days)
         self.started = round(time.time(), 3)
-        try:
-            self.data: dict[str, dict[str, float]] = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            self.data = {}
+        self.data: dict[str, dict[str, float]] = data or {}
 
     def seen_before(self, source_id: str, ids: set[str]) -> int:
         """How many of ids were first seen by an earlier run."""
@@ -93,12 +85,12 @@ class ListingMemory:
         for i in ids:
             entries.setdefault(i, self.started)
 
-    def save(self) -> None:
+    def pruned(self) -> dict[str, dict[str, float]]:
+        """The data to save: ids older than keep_days dropped."""
         oldest = time.time() - self.keep.total_seconds()
         self.data = {sid: kept for sid, entries in self.data.items()
                      if (kept := {i: t for i, t in entries.items() if t >= oldest})}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.data, separators=(",", ":")), encoding="utf-8")
+        return self.data
 
 
 def _rank_sitemaps(urls: list[str]) -> list[str]:

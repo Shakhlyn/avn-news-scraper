@@ -15,7 +15,7 @@ router = APIRouter(prefix="/scrape", tags=["scraper"])
 @limiter.limit(SCRAPE_LIMIT)
 async def start_scrape(request: Request, scrapes: Scrapes):
     """Scrape now, looking back window_hours (30). Follow it on GET /scrape."""
-    if not scrapes.start("manual"):
+    if not await scrapes.start("manual"):
         raise HTTPException(409, "A scrape is already running.")
     return scrapes.state
 

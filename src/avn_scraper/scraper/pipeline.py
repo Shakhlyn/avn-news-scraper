@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import time
 from collections import Counter, deque
@@ -12,7 +11,6 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from typing import Any, TypeVar
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -28,6 +26,7 @@ from .discover.sources import EndpointCache, ListingMemory, discover_source
 from .discover.wplist import WpApiCache
 from .extract import Extracted, extract
 from .blocklog import BlockLog, sync_to_db
+from .state import StateStore
 from .fetch import Fetcher
 from .geo import about_bangladesh, detect_districts
 from .idorder import below_floor, id_floors
@@ -583,12 +582,11 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
     by_id = {src.id: src for src in cfg.sources}
     catchall_cfg = s.get("search_catchall") or {}
     use_catchall = catchall_cfg.get("enabled", False) if opts.catchall is None else opts.catchall
-    cache = await asyncio.to_thread(EndpointCache, cfg.data_dir / "cache" / "endpoints.json",
-                                    int(s.get("endpoint_cache_days", 7)))
-    memory = await asyncio.to_thread(ListingMemory, cfg.data_dir / "cache" / "listing_seen.json")
+    state = StateStore()
+    cache = EndpointCache(await state.load(EndpointCache.STATE_NAME), int(s.get("endpoint_cache_days", 7)))
+    memory = ListingMemory(await state.load(ListingMemory.STATE_NAME))
     wp_settings = s.get("wp_list") or {}
-    wp_cache = await asyncio.to_thread(WpApiCache, cfg.data_dir / "cache" / "wp_api.json",
-                                       float(wp_settings.get("recheck_days", 30))) \
+    wp_cache = WpApiCache(await state.load(WpApiCache.STATE_NAME), float(wp_settings.get("recheck_days", 30))) \
         if wp_settings.get("enabled", True) else None
     floors = await _id_floors(storage, sources, cutoff, s.get("id_order") or {})
     if floors:
@@ -596,9 +594,8 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
 
     block_log = BlockLog.for_run(cfg.block_log_dir, run_id, "dry-run" if opts.dry_run else "run", cfg.timezone)
     block_log.window = (cutoff, started)
-    stats["block_log"] = str(block_log.path)
     async with Fetcher(s.get("http") or {}, transport=transport, sources=cfg.sources,
-                       cooldown_path=cfg.host_blocks_path, block_log=block_log) as fetcher, \
+                       state=state, block_log=block_log) as fetcher, \
             Progress(fetcher, float(s.get("progress_seconds", 60)), by_id) as progress:
         # 1. discover
         progress.start_phase("outlets scanned", [src.id for src in sources])
@@ -606,9 +603,9 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
             discover_source(fetcher, src, cutoff, cache, s.get("sections"), memory, floors.get(src.id),
                             wp_cache, wp_settings), src.id)
             for src in sources))
-        await asyncio.to_thread(cache.save)
+        await state.save(EndpointCache.STATE_NAME, cache.data)
         if wp_cache is not None:
-            await asyncio.to_thread(wp_cache.save)
+            await state.save(WpApiCache.STATE_NAME, wp_cache.data)
         stats["sources"] = {r.source_id: {"ok": r.ok, "counts": r.counts, "endpoints": r.endpoints, "error": r.error}
                             for r in results}
         candidates = [c for r in results for c in r.candidates]
@@ -697,7 +694,7 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
         log.info("%s", progress.line().replace("progress:", "download done:"))
         if fetcher.stopped_hosts():
             stats["hosts_stopped"] = fetcher.stopped_hosts()
-        # Hosts that refused or failed us, kept in the run record (JSON file and Postgres).
+        # Hosts that refused or failed us, kept in the run record.
         troubled = {h: t for h, t in block_log.summary().items() if t["blocks"] or t["errors"] or t["stopped"]}
         if troubled:
             stats["blocks"] = troubled
@@ -705,12 +702,12 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
     if not opts.dry_run:
         await storage.mark_seen(seen_rows)
         # Saved only once the articles are stored: the next run's paging stops at these links.
-        await asyncio.to_thread(memory.save)
+        await state.save(ListingMemory.STATE_NAME, memory.pruned())
     stats["outcome"] = dict(outcome)
     stats["fetch_failed"] = failed[:100]
     stats["by_category"] = dict(by_category)
 
-    # 5. run log
+    # 5. run record (the runs table)
     finished = datetime.now(timezone.utc)
     stats["finished_at"] = finished.isoformat(timespec="seconds")
     stats["duration_seconds"] = round((finished - started).total_seconds(), 1)
@@ -721,14 +718,7 @@ async def _run(cfg: Config, opts: RunOptions, storage: Storage,
         log.info("block logs imported into Postgres: %s", ", ".join(imported))
     if not opts.dry_run:
         await storage.save_run(run_id, stats["started_at"], stats["finished_at"], stats)
-        log_name = f"{started.astimezone(tz):%Y-%m-%d_%H%M%S}.json"
-        await asyncio.to_thread(_write_run_log, cfg.data_dir / "logs" / "runs" / log_name, stats)
     return RunResult(run_id, stats, saved)
-
-
-def _write_run_log(path: Path, stats: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(stats, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 async def reclassify(cfg: Config) -> Counter[str]:

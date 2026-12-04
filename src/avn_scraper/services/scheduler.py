@@ -66,7 +66,7 @@ class Scheduler:
             return False
         if not is_due(now, self.daily_at, self.tz, last, self.last_attempt) or not await self.online():
             return False
-        if not self.scrapes.start("schedule"):
+        if not await self.scrapes.start("schedule"):
             return False
         self.last_attempt = now
         log.info("scheduled scrape started")

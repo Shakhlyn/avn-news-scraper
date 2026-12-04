@@ -1,4 +1,5 @@
-"""Postgres storage. The database holds everything but the raw pages:
+"""Postgres storage. The database holds everything but the raw pages (and the block-log
+staging files, deleted once imported: see blocklog.py):
 
 data/raw/YYYY/MM/DD/<source>/<id>.html.gz   (.json.gz for sites read through an API adapter)
 
@@ -12,7 +13,7 @@ import gzip
 import os
 import re
 from collections.abc import AsyncIterator, Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -269,6 +270,17 @@ class PostgresStorage(Storage):
                     await cur.executemany(
                         f"INSERT INTO block_log_events({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))})",
                         [tuple(_or_none(e[c]) for c in cols) for e in parsed["events"]])
+
+    async def save_block_samples(self, run_id: str, samples: dict[str, str]) -> None:
+        async with self.conn.cursor() as cur:
+            await cur.executemany(
+                "UPDATE block_log_events SET sample_html = %s WHERE run_id = %s AND sample = %s AND sample_html IS NULL",
+                [(html, run_id, name) for name, html in samples.items()])
+
+    async def block_log_lines(self, since: date) -> list[dict[str, Any]]:
+        rows = await fetch_all(self.conn, "SELECT raw FROM block_log_runs WHERE scrape_date >= %s "
+                                          "ORDER BY started_at", (since,))
+        return [line for r in rows for line in r["raw"]]
 
     async def query_all(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         async with self.conn.cursor(row_factory=dict_row) as cur:

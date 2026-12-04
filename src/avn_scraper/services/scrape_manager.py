@@ -1,6 +1,6 @@
 """Scrapes inside the service: one at a time, as a task on the API's event loop. Their
-blocking work runs in threads, so the API keeps answering. The file lock also keeps out
-`avn run` and ./scrape-now.sh."""
+blocking work runs in threads, so the API keeps answering. The run lock (a Postgres
+advisory lock) also keeps out `avn run` and ./scrape-now.sh."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..scraper.config import Config
-from ..scraper.lock import RunInProgress, run_lock
+from ..scraper.lock import RUN, is_locked, run_lock
 from ..scraper.pipeline import RunOptions, RunResult, run_pipeline
 
 log = logging.getLogger(__name__)
@@ -24,7 +24,7 @@ class ScrapeManager:
     def __init__(self, cfg: Config, runner: Runner = run_pipeline):
         self.cfg = cfg
         self.runner = runner
-        self.lock_path = cfg.data_dir / ".run.lock"
+        self._starting = False
         self._task: asyncio.Task[None] | None = None
         self.state: dict[str, Any] = {"running": False, "trigger": None, "started_at": None,
                                       "finished_at": None, "ok": None, "error": None, "outcome": None}
@@ -33,16 +33,19 @@ class ScrapeManager:
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    def start(self, trigger: str, opts: RunOptions | None = None) -> bool:
+    async def start(self, trigger: str, opts: RunOptions | None = None) -> bool:
         """Start a scrape. False if one is already going, here or in another process.
-        Call it on the event loop: nothing here awaits, so two callers cannot both start."""
-        if self.running:
+        `_starting` is set before the lock check awaits, so two callers cannot both start.
+        A process that takes the lock between the check and the scrape makes the scrape
+        fail with "already running", reported in `state`."""
+        if self.running or self._starting:
             return False
+        self._starting = True
         try:
-            with run_lock(self.lock_path):
-                pass
-        except RunInProgress:
-            return False
+            if await is_locked(RUN):
+                return False
+        finally:
+            self._starting = False
         self.state = {"running": True, "trigger": trigger,
                       "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                       "finished_at": None, "ok": None, "error": None, "outcome": None}
@@ -59,7 +62,7 @@ class ScrapeManager:
     async def _work(self, opts: RunOptions) -> None:
         result: dict[str, Any] = {"ok": False}
         try:
-            with run_lock(self.lock_path):
+            async with run_lock(RUN):
                 run = await self.runner(self.cfg, opts)
             result = {"ok": True, "outcome": run.stats.get("outcome")}
         except Exception as exc:
