@@ -1,7 +1,20 @@
 # Sourced by scrape-now.sh and serve.sh: make sure the database is up. Docker may
 # still be starting after a boot, so it gets two minutes. Each docker call gets a time
 # limit too, so a stuck Docker daemon fails here instead of hanging the script.
-CONTAINER=avn-postgres
+#
+# The container comes from AVN_DB_CONTAINER, in the environment or .env (default
+# avn-postgres). Set it empty for a database not in local Docker (a hosted one): then
+# nothing is started or checked here, and DATABASE_URL alone says where it is.
+if [ -n "${AVN_DB_CONTAINER+set}" ]; then
+  CONTAINER=$AVN_DB_CONTAINER
+elif grep -q '^AVN_DB_CONTAINER=' .env 2>/dev/null; then
+  CONTAINER=$(sed -n 's/^AVN_DB_CONTAINER=//p' .env | tail -n 1 | tr -d "\"' \r")
+else
+  CONTAINER=avn-postgres
+fi
+if [ -z "$CONTAINER" ]; then
+  return 0
+fi
 DOCKER_BIN=$(command -v docker || echo docker)
 docker() { timeout 20 "$DOCKER_BIN" "$@"; }
 

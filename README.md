@@ -17,61 +17,82 @@ TV news sites and local papers, in Bangla and English, and keeps only the storie
 Matching stories are saved to a Postgres database with their full text. A small web
 service serves them to the AVN website's `/dashboard`.
 
-## What you need
-
-- Linux or macOS (on Windows, use WSL)
-- [Docker](https://docs.docker.com/get-docker/), for the database
-- [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs the right
-  Python (3.14.5) for you
-- git
-
 ## Setup (once)
 
-**1. Get the code and install it**
+You need a Linux or macOS computer (on Windows, install
+[WSL](https://learn.microsoft.com/windows/wsl/install) and do everything inside its
+Ubuntu terminal). You type the commands below into a terminal.
+
+**1. Install Docker.** It runs the database for you; you don't need to learn it.
+
+- Mac or Windows: install [Docker Desktop](https://docs.docker.com/get-docker/) and open
+  it once. Wait until it says it is running.
+- Linux (Ubuntu): install [Docker Engine](https://docs.docker.com/engine/install/ubuntu/),
+  then let your user run it without sudo, and log out and back in:
+
+  ```bash
+  sudo usermod -aG docker $USER
+  ```
+
+Check it: `docker run --rm hello-world` should print "Hello from Docker!".
+
+**2. Install uv** (it installs the right Python for you), then open a new terminal:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+**3. Get the code.** Ask the owner for access to the GitHub repository first.
 
 ```bash
 git clone git@github.com:Shakhlyn/avn-news-scraper.git
 cd avn-news-scraper
-uv venv --python 3.14.5 .venv
-uv pip install -e ".[dev]"
 ```
 
-**2. Start the database**
-
-Pick a password and put it in place of `CHOOSE_A_PASSWORD`:
+**4. Run the setup:**
 
 ```bash
-docker run -d --name avn-postgres \
-  -e POSTGRES_DB=avndb -e POSTGRES_USER=avn -e POSTGRES_PASSWORD=CHOOSE_A_PASSWORD \
-  -p 127.0.0.1:5435:5432 -v avn_pgdata:/var/lib/postgresql \
-  --health-cmd "pg_isready -U avn -d avndb" --health-interval 5s \
-  postgres:18-alpine
+./setup.sh
 ```
 
-The data lives in the Docker volume `avn_pgdata`, so it survives restarts. The name
-`avn-postgres` matters: `./serve.sh` and `./scrape-now.sh` look for it and start it if
-it's stopped. (If you already have the team's `avn_postgres_db/pg-stack`, run
-`docker compose up -d` there instead. It creates the same container.)
+It takes a few minutes the first time, and you can run it again at any time: it only does
+what is still missing. It:
 
-**3. Write your settings file**
+1. installs Python 3.14.5 and the scraper into `.venv/`;
+2. writes your settings file `.env` with a new random database password (keep `.env` to
+   yourself; it is never put in git);
+3. creates the database in Docker (container `avn-postgres`, on this PC only, port 5435;
+   the data is kept in the Docker volume `avn_pgdata`, so it survives restarts);
+4. creates the tables.
+
+If something is missing (Docker not running, no permission, port taken), it stops and
+says what to do. Fix that and run `./setup.sh` again.
+
+**5. Check that it works:**
 
 ```bash
-cp .env.example .env
+.venv/bin/python -m pytest -q                          # the tests, about 2 minutes; all should pass
+.venv/bin/avn check-sources --sources prothomalo -v    # can we reach a news site?
+.venv/bin/avn run --dry-run --sources prothomalo       # a test scrape that saves nothing
 ```
 
-Open `.env` and replace `CHANGE_ME` with your password, in both `DATABASE_URL` and
-`TEST_DATABASE_URL`. The other values are fine for running on your own PC.
+Tip: run `source .venv/bin/activate` in each new terminal, and you can type `avn` instead
+of `.venv/bin/avn`.
 
-**4. Create the tables and check everything works**
+**The settings file.** Everything the scraper needs to know about your PC is in `.env`;
+nothing is written in the code. `.env.example` explains each line. The ones that matter:
 
-```bash
-.venv/bin/avn migrate                  # creates the tables
-.venv/bin/python -m pytest -q          # all tests should pass
-.venv/bin/avn check-sources --sources prothomalo,dailystar -v   # can we reach the sites?
-```
+| Setting | What it is |
+|---|---|
+| `DATABASE_URL` | Where the database is, with user and password |
+| `TEST_DATABASE_URL` | The database the tests use (always your own, never a shared one) |
+| `AVN_DB_PASSWORD` | The password the Docker database was created with (the same as in the URLs) |
+| `AVN_DB_CONTAINER` | The Docker container `./serve.sh` and `./scrape-now.sh` start if it is stopped |
 
-Tip: activate the environment (`source .venv/bin/activate`) and you can type `avn`
-instead of `.venv/bin/avn`.
+**Using a hosted database instead of Docker.** Put the URL your provider gives you in
+`DATABASE_URL` (add `?sslmode=require` if it asks for SSL), set `AVN_DB_CONTAINER=` (empty),
+and run `./setup.sh`: it then skips Docker and only creates the tables. Keep
+`TEST_DATABASE_URL` on a database of your own.
 
 ## Everyday use
 
@@ -81,7 +102,7 @@ instead of `.venv/bin/avn`.
 ./serve.sh
 ```
 
-It starts the database if needed, then runs the web API on `http://127.0.0.1:8100` and
+It starts Docker's database if it is stopped (Docker itself must be running), then runs the web API on `http://127.0.0.1:8100` and
 scrapes every night at 23:30. Each scrape looks back 30 hours. The 6 hours that overlap
 the previous night catch late stories, and anything already saved is skipped. If the PC
 was off at 23:30, it scrapes as soon as you start it, still looking back 30 hours: days the
@@ -154,7 +175,7 @@ ON CONFLICT (article_id) DO UPDATE SET verified = excluded.verified, notes = exc
 ```
 
 To connect with a database tool (DBeaver, psql, ...): host `localhost`, port `5435`,
-database `avndb`, user `avn`, and your password.
+database `avndb`, user `avn`, and the password in `.env` (`AVN_DB_PASSWORD`).
 
 ## Commands
 
@@ -196,12 +217,15 @@ every fix.
 
 | You see | Do this |
 |---|---|
-| `Docker is not running` | Start Docker, then try again. |
-| `No avn-postgres container` | Do setup step 2. |
+| `Docker is not running` | Start Docker (open Docker Desktop, or `sudo systemctl start docker` on Linux), then try again. |
+| `permission denied` from Docker | Run `sudo usermod -aG docker $USER`, log out and back in, then run `./setup.sh` again. |
+| `No avn-postgres container` | Run `./setup.sh`. |
+| `port is already allocated` (5435) | Another program uses port 5435. Stop it, then run `./setup.sh` again. |
+| `password authentication failed` | The password in `DATABASE_URL` is not the one the database was created with. Put the old one back in `.env` (the database keeps the password it was created with). |
 | The service won't start and names `CORS_ORIGINS`, `ALLOWED_HOSTS` or `DB_POOL_MAX` | Your `.env` is missing that line. Copy it from `.env.example`. |
 | `... keeps refusing us ... none for 12 h` | That site blocked us, so it's left alone for 12 hours to protect our IP. This is normal. To retry sooner, delete its entry: `UPDATE scraper_state SET data = data - '<host>' WHERE name = 'host_blocks'`. |
 | `... is not answering ...` | The site timed out 5 times in a row and is skipped for this scrape only. |
-| Tests fail with `set TEST_DATABASE_URL` | Add it to `.env` (setup step 3), with the database running. |
+| Tests fail with `set TEST_DATABASE_URL` | Add it to `.env` (copy the line from `.env.example`), with the database running. |
 | A story you expected is missing | Check the outlet with `avn check-sources --sources <id> -v`, then the keywords. |
 
 Each scrape's record is in the `runs` table, and every block in `block_log_events` (`avn block-report` sums them up).
@@ -277,6 +301,9 @@ GitHub Actions or any VPS. Plain Cloudflare Workers can't run it.
 ## Project layout
 
 ```
+setup.sh           one-time setup (./setup.sh)
+compose.yaml       the database in Docker
+serve.sh           start the service; scrape-now.sh: scrape once
 config/            settings.yaml, sources.yaml (outlets), keywords.yaml
 data/              raw pages, block-log staging files until imported (not in git)
 docs/              scraping-rules.md
