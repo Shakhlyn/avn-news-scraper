@@ -122,6 +122,10 @@ backfill:
   # with the usual cooldown. Stricter than http.block_threshold: a backfill reads one site
   # for a long time, so it backs off sooner.
   block_threshold: 2
+  # Every new link in the period is downloaded and judged on its full text, like the daily
+  # run. There is deliberately no setting for the headline pre-filter: it lost stories with
+  # plain headlines (The Daily Star's "Shot, maimed and left to suffer", about kneecapping).
+  # Only `avn backfill --prefilter`, typed for one run, turns it on.
   # Sitemap entries with no headline (no title, URL ends in an id such as Prothom Alo's
   # /uyrdgbm7hw) can't be keyword-filtered: download them to judge (complete, slower)
   # or skip them.

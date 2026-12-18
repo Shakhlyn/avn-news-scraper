@@ -648,7 +648,7 @@ either a lost story (read as too old) or old news shown as new.
   machine would lose the site too. Check the block log after each backfill.
 - **Replaces:** the "speed up below the delay" rejection in section 11, for these four sites.
 
-### 9.4 Pre-filter on the sitemap headline or URL slug; untitled entries downloaded by default
+### 9.4 Pre-filter on the sitemap headline or URL slug; untitled entries downloaded by default *(replaced 2026-12-18 by 9.12)*
 
 - **Rule:** with a headline, only keyword hits are downloaded. With none (Prothom Alo's
   `/uyrdgbm7hw`), `backfill.untitled: download` (default) downloads to judge; `skip` leaves out.
@@ -733,6 +733,28 @@ either a lost story (read as too old) or old news shown as new.
 
 ---
 
+### 9.12 Backfill downloads every new link and judges it on the full text (2026-12-18)
+
+- **Rule:** every new link in the period is downloaded and classified on its text, as in the
+  daily run (4.1). Still skipped without download: known links, off-topic sections, world news
+  not about Bangladesh, untitled media links. Only `avn backfill --prefilter`, typed for one
+  run, brings 9.4 back; a run then counts what it drops as `headline_skipped`. There is
+  deliberately no `settings.yaml` switch: a setting left on would lose news silently on every
+  later backfill (the user's call, 2026-12-18).
+- **Why / problem before:** The Daily Star's "Shot, maimed and left to suffer" (2026-12-08,
+  police broke a man's knees; kneecapping 12, july_uprising 6, enforced_disappearance 4 on its
+  body) was never saved. Its sitemap entry has no title, the slug "shot maimed and left suffer"
+  has no keyword, so 9.4 dropped it unseen: no `seen_urls` row, no trace. The 2026-12-01..15
+  backfill read 2,372 Daily Star links and downloaded 27. Across the 2025-01..2026-11 months
+  the pre-filter dropped 66,000-98,000 links a month against 25,000-41,000 downloaded. Not
+  losing news (priority 2) outranks requests (priority 4).
+- **Cost:** about 3× the downloads; a month takes ~10-12 h instead of 3-5 h, set by the busiest
+  outlet (tbsnews ~11,700 links in 2026-10, at ~3.5-4 s a request with download time; the
+  2026-10 run took 4.5 h for amardesh's ~4,200). Each site gets 10-15× more requests per backfill,
+  so the stricter breaker (9.8) may stop a site more often: check the block log after each run.
+- **Replaces:** 9.4. Answers ticket-029 (recall unmeasured) by removing the filter.
+- **Evidence:** ticket-053.
+
 ## 10. Safety against hostile pages
 
 ### 10.1 Only public addresses, checked on every redirect and on the connected peer
@@ -769,7 +791,7 @@ either a lost story (read as too old) or old news shown as new.
   they're one server; sites on one shared hosting server are paced separately; robots.txt
   `Crawl-delay` isn't read (ticket-032).
 - Downloaded non-matches aren't kept, so better keywords can't recover them (ticket-030).
-- Backfill pre-filter recall is unmeasured (ticket-029).
+- Backfills run before 2026-12-18 used the headline pre-filter; redo them with `--redo` (9.12).
 
 ## Timeline of changed decisions
 | 2026-11-23 | Menu/footer tab links downloaded as articles | Dropped before probes and download | 2.4, 2.8 |
@@ -798,6 +820,7 @@ either a lost story (read as too old) or old news shown as new.
 | 2026-11-23 | BSS `/notice_info/` notices downloaded and saved as news | Skipped as not news | 2.5, 2.9 |
 | 2026-11-23 | Any `<time>` in the `<article>`; written date only near the longest `<h1>`; ISO date fields; guess before URL | Title-matched headline, `<time>`s near it outside cards, Bangla/English written dates, URL day, guess checked | 5.1, 5.6, 5.8 |
 | 2026-11-24 | Backfill silent until the summary | Progress line every 5 min, saved and most left per outlet | 9.9 |
+| 2026-12-18 | Backfill: headline pre-filter | Every new link downloaded, full text | 9.4, 9.12 |
 | 2026-11-24 | WordPress sitemap files read newest first down to the period | Binary search for the period, then read back | 9.10 |
 | 2026-11-24 | Backfill reads every outlet's sitemaps, then downloads | Each outlet's downloads start when its sitemaps are read | 9.11 |
 | 2026-11-29 | CSV/Excel exports rebuilt after every run | No exports; Postgres only | 6.6 |

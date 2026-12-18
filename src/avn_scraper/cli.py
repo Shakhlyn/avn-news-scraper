@@ -164,6 +164,9 @@ def backfill(
     redo: bool = typer.Option(False, "--redo", help="Also redo outlet-periods already done"),
     untitled: Optional[str] = typer.Option(None, help="Entries with no headline: download | skip "
                                                       "(default: settings backfill.untitled)"),
+    prefilter: bool = typer.Option(False, "--prefilter",
+                                   help="Download only links whose headline has a keyword: faster, but "
+                                        "misses stories (default: every link, judged on full text)"),
     status: bool = typer.Option(False, "--status", help="Show backfill progress and exit"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
     config: Optional[Path] = ConfigOpt,
@@ -185,7 +188,7 @@ def backfill(
                       "or `avn backfill 2024-08-01..2024-08-07`.[/]")
         raise typer.Exit(2)
     opts = BackfillOptions(periods=wanted, only_sources=_split(sources), dry_run=dry_run, redo=redo,
-                           untitled=untitled)
+                           untitled=untitled, prefilter=prefilter)
     span = wanted[0].label if len(wanted) == 1 else f"{wanted[0].label} .. {wanted[-1].label}"
     console.print(f"Backfilling {len(wanted)} period(s): {span}" + (" (dry run)" if dry_run else ""))
     try:

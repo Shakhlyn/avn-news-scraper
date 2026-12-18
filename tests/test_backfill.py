@@ -108,6 +108,12 @@ BORDER_BODY = "লালমনিরহাটের পাটগ্রাম স
 CUSTODY = "আটকের পর পায়ে গুলি, পুলিশ হেফাজতে মৃত্যু"
 CUSTODY_BODY = "পুলিশ হেফাজতে নির্যাতনে এক যুবকের মৃত্যুর অভিযোগ করেছে পরিবার। ক্রসফায়ারে নিহতের ঘটনাও তদন্তের দাবি।"
 SLUG = quote("সীমান্তে-বিএসএফের-গুলিতে-যুবক-নিহত")
+# A plain headline with no keyword: only the body says what happened (The Daily Star's
+# "Shot, maimed and left to suffer", 2026-12-08, lost by the headline pre-filter).
+PLAIN = "Shot, maimed and left to suffer"
+PLAIN_BODY = ("Five or six policemen beat him with pipes and sticks for over two hours in police custody, "
+              "breaking both his knees. He was then shot in the leg, a kneecapping, his family alleged.")
+PLAIN_PATH = "/national/article/104/shot-maimed-and-left-to-suffer"
 
 
 class _Stream(httpx.AsyncByteStream):
@@ -133,10 +139,12 @@ def make_archive_site(requests: Counter):
                          f"<sitemap><loc>{SITE}/sitemap/sitemap-daily-2026-11-17.xml</loc></sitemap>"
                          f"<sitemap><loc>{SITE}/sitemap/sitemap-static-pages.xml</loc></sitemap>"
                          "</sitemapindex>"),
-        # headline slug with keywords | id only (no headline) | slug without keywords
+        # headline slug with keywords | id only (no headline) | off-topic section | video |
+        # plain headline slug without keywords
         "/sitemap/sitemap-daily-2025-05-03.xml": ("application/xml", _urlset(
             f"/national/article/101/{SLUG}", "/bangladesh/k3j9x2", "/sports/article/103/cricket-team-wins-series",
-            "/video/hlvbbf8n0b")),
+            "/video/hlvbbf8n0b", PLAIN_PATH)),
+        PLAIN_PATH: ("text/html", _article(PLAIN, PLAIN_BODY, "2025-05-03T14:00:00+06:00")),
         f"/national/article/101/{SLUG}": ("text/html", _article(BORDER, BORDER_BODY, "2025-05-03T10:00:00+06:00")),
         "/bangladesh/k3j9x2": ("text/html", _article(CUSTODY, CUSTODY_BODY, "2025-05-03T12:00:00+06:00")),
     }
@@ -151,12 +159,14 @@ def make_archive_site(requests: Counter):
     return httpx.MockTransport(handler)
 
 
-def make_config(tmp_path, keywords, untitled="download") -> Config:
+def make_config(tmp_path, keywords, untitled="download", prefilter=None) -> Config:
     settings = {
         "timezone": "Asia/Dhaka", "data_dir": str(tmp_path),
         "http": {"per_host_delay": 0, "per_host_jitter": 0, "retries": 0, "respect_robots": True},
         "backfill": {"per_host_delay": 0, "untitled": untitled},
     }
+    if prefilter is not None:
+        settings["backfill"]["prefilter"] = prefilter
     source = Source(id="fake", name="Fake Daily", language="bn", type="national", homepage=SITE + "/")
     return Config(settings=settings, sources=[source], keywords=keywords, config_dir=tmp_path)
 
@@ -175,19 +185,22 @@ async def test_backfill_month_end_to_end(tmp_path, cfg, database):
     await storage.close()
 
     [result] = await run_backfill(config, opts, transport=make_archive_site(requests), gate=gate)
-    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
+    # The plain headline is downloaded and kept on its body text, like the daily run would.
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY, PLAIN}
     assert {r["published_date"] for r in result.saved} == {"2025-05-03"}
-    assert requests["/sports/article/103/cricket-team-wins-series"] == 0  # no keyword in its headline
+    assert requests[PLAIN_PATH] == 1
+    assert requests["/sports/article/103/cricket-team-wins-series"] == 0  # off-topic section
     assert requests["/video/hlvbbf8n0b"] == 0  # untitled, but a video: nothing to read
     assert sum(requests[f"/sitemap/sitemap-daily-2025-05-{d:02d}.xml"] for d in range(1, 32)) == 31
     src = result.sources["fake"]
     assert (src["status"], src["layout"], src["candidates"], src["untitled"], src["saved"]) == \
-        ("done", "daily", 4, 2, 2)
+        ("done", "daily", 5, 2, 3)
+    assert "headline_skipped" not in src
 
     storage = await PostgresStorage.open(tmp_path)
     try:
         [row] = await storage.backfill_progress([Period(date(2025, 5, 1), date(2025, 5, 31))])
-        assert (row["status"], row["saved"]) == ("done", 2)
+        assert (row["status"], row["saved"]) == ("done", 3)
         assert await storage.last_full_run() is None  # a backfill is not the daily run
         runs = await storage.query_all("SELECT stats->'backfill'->>'month' AS month FROM runs")
         assert [r["month"] for r in runs] == ["2025-05"]
@@ -208,11 +221,11 @@ async def test_backfill_untitled_skip_and_dry_run(tmp_path, cfg, database, caplo
     with caplog.at_level(logging.INFO, logger="avn_scraper.scraper.backfill"):
         [result] = await run_backfill(config, opts, transport=make_archive_site(requests),
                                       gate=RunGate())
-    assert [r["title"] for r in result.saved] == [BORDER]
+    assert sorted(r["title"] for r in result.saved) == sorted([BORDER, PLAIN])
     # The terminal gets the daily run's progress line, with what is saved and left.
     [done] = [r.message for r in caplog.records if r.message.startswith("download done:")]
-    assert done.startswith("download done: 2025-05 articles downloaded: national 1/1 (")
-    assert "; 1 saved; " in done and "most left" not in done
+    assert done.startswith("download done: 2025-05 articles downloaded: national 2/2 (")
+    assert "; 2 saved; " in done and "most left" not in done
     assert requests["/bangladesh/k3j9x2"] == 0
     storage = await PostgresStorage.open(tmp_path)
     try:
@@ -220,6 +233,29 @@ async def test_backfill_untitled_skip_and_dry_run(tmp_path, cfg, database, caplo
         assert (await storage.query_all("SELECT count(*) AS n FROM articles"))[0]["n"] == 0
     finally:
         await storage.close()
+
+
+@pytest.mark.anyio
+async def test_backfill_headline_prefilter_only_with_the_option(tmp_path, cfg, database):
+    """With --prefilter, a plain headline is not downloaded: the loss it was turned off for."""
+    config = make_config(tmp_path, cfg.keywords)
+    requests: Counter = Counter()
+    opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))], dry_run=True, prefilter=True)
+    [result] = await run_backfill(config, opts, transport=make_archive_site(requests), gate=RunGate())
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
+    assert requests[PLAIN_PATH] == 0
+    assert result.sources["fake"]["headline_skipped"] == 1
+
+
+@pytest.mark.anyio
+async def test_no_setting_turns_the_backfill_prefilter_on(tmp_path, cfg, database):
+    """Only the option can: a forgotten `backfill.prefilter: true` must not silently lose news."""
+    config = make_config(tmp_path, cfg.keywords, prefilter=True)
+    requests: Counter = Counter()
+    opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))], dry_run=True)
+    [result] = await run_backfill(config, opts, transport=make_archive_site(requests), gate=RunGate())
+    assert PLAIN in {r["title"] for r in result.saved}
+    assert requests[PLAIN_PATH] == 1
 
 
 @pytest.mark.anyio
@@ -251,13 +287,13 @@ async def test_a_slow_outlet_does_not_hold_back_another_outlets_downloads(tmp_pa
         [result] = await run_backfill(config, opts, transport=httpx.MockTransport(handler),
                                       gate=RunGate())
 
-    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY, PLAIN}
     article_at = min(t for t, e in events if e == f"fast /national/article/101/{SLUG}")
     slow_answered = max(t for t, e in events if e == "slow /robots.txt answered")
     assert article_at < slow_answered  # downloaded while the slow outlet was still reading
     assert result.sources["slow"]["status"] == "failed"  # no sitemap: retried next time
     assert result.sources["fake"]["status"] == "done"
-    assert any("backfill 2025-05: 4 candidates, 0 known, 2 to download" in r.message for r in caplog.records)
+    assert any("backfill 2025-05: 5 candidates, 0 known, 3 to download" in r.message for r in caplog.records)
 
 
 @pytest.mark.anyio
@@ -280,7 +316,7 @@ async def test_an_outlet_whose_sitemap_index_raises_is_failed_not_a_crash(tmp_pa
     [result] = await run_backfill(config, opts, transport=make_archive_site(Counter()),
                                   gate=RunGate())
 
-    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY, PLAIN}
     broken = result.sources["broken"]
     assert (broken["status"], broken["layout"]) == ("failed", "none")
     assert "index parser blew up" in broken["error"]
@@ -479,7 +515,7 @@ async def test_backfill_one_day_reads_only_that_day(tmp_path, cfg, database):
     day = Period(date(2025, 5, 3), date(2025, 5, 3))
     [result] = await run_backfill(config, BackfillOptions(periods=[day]), transport=make_archive_site(requests),
                                   gate=gate)
-    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY, PLAIN}
     daily = [p for p in requests if p.startswith("/sitemap/sitemap-daily-2025-05")]
     assert daily == ["/sitemap/sitemap-daily-2025-05-03.xml"]  # not the other 30 days
     assert result.sources["fake"]["status"] == "done"

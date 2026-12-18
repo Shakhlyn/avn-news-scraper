@@ -2,8 +2,11 @@
 2024-08-05`, `avn backfill 2024-08-01..2024-08-07`), next to the daily run.
 
 Old articles come from each outlet's archive sitemaps (discover/archive.py). Each period (a
-month, a day or a range of days) is one run: discover -> skip known -> keyword pre-filter ->
-download -> classify -> store, with the same rules as the daily run, saved article by article.
+month, a day or a range of days) is one run: discover -> skip known, off-topic and foreign
+links -> download every other link -> classify on the full text -> store, with the same rules as
+the daily run, saved article by article. The headline keyword pre-filter runs only
+with `avn backfill --prefilter`, never from a setting: it lost stories whose keywords are only
+in the body.
 Progress is kept per outlet and period in `backfill_progress`, so an interrupted backfill
 resumes. While the daily scrape (or `avn run`) holds the run lock, the backfill waits.
 """
@@ -178,9 +181,10 @@ def parse_months(specs: list[str], today: date) -> list[date]:
 
 
 def _select(candidates: dict[str, Candidate], known: set[str], classifier: Classifier, untitled: str,
-            per: dict[str, Counter]) -> list[Candidate]:
-    """New candidates whose headline (sitemap title or URL slug) has a keyword. Those with
-    no headline at all are downloaded when untitled == "download"."""
+            per: dict[str, Counter], prefilter: bool = False) -> list[Candidate]:
+    """New candidates to download. By default every one of them (judged on its full text, like
+    the daily run); with prefilter, only those whose headline (sitemap title or URL slug) has a
+    keyword. Those with no headline at all are downloaded when untitled == "download"."""
     selected: list[Candidate] = []
     for key, c in candidates.items():
         if key in known:
@@ -195,8 +199,10 @@ def _select(candidates: dict[str, Candidate], known: set[str], classifier: Class
                 per[c.source_id]["untitled_media"] += 1  # videos, photos: no text to match
             elif untitled == "download":
                 selected.append(c)
-        elif classifier.prefilter(c.title, c.summary, slug_text(c.url)):
+        elif not prefilter or classifier.prefilter(c.title, c.summary, slug_text(c.url)):
             selected.append(c)
+        else:
+            per[c.source_id]["headline_skipped"] += 1  # no keyword in the headline (prefilter on)
     for c in selected:
         per[c.source_id]["selected"] += 1
     return selected
@@ -209,6 +215,7 @@ class BackfillOptions:
     dry_run: bool = False
     redo: bool = False  # also redo outlet-periods already done
     untitled: str | None = None  # None = settings.yaml backfill.untitled
+    prefilter: bool = False  # only `--prefilter` turns it on; no setting can (it loses news)
 
 
 @dataclass
@@ -296,7 +303,7 @@ async def run_backfill(cfg: Config, opts: BackfillOptions, transport: httpx.Asyn
             await storage.upsert_sources(cfg.sources)
         for period in opts.periods:
             result = await _backfill_period(cfg, opts, storage, period, untitled, classifier, layouts, reader,
-                                            transport, gate)
+                                            transport, gate, opts.prefilter)
             results.append(result)
             if on_period:
                 on_period(result)
@@ -307,7 +314,8 @@ async def run_backfill(cfg: Config, opts: BackfillOptions, transport: httpx.Asyn
 
 async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage, period: Period, untitled: str,
                            classifier: Classifier, layouts: dict[str, ArchiveLayout], reader: ArchiveReader,
-                           transport: httpx.AsyncBaseTransport | None, gate: RunGate) -> PeriodResult:
+                           transport: httpx.AsyncBaseTransport | None, gate: RunGate,
+                           prefilter: bool = False) -> PeriodResult:
     tz = ZoneInfo(cfg.timezone)
     today = datetime.now(tz).date()
     start, end = period_window(period, tz, today)
@@ -385,7 +393,7 @@ async def _backfill_period(cfg: Config, opts: BackfillOptions, storage: Storage,
                     claimed.add(key)
                     mine[key] = c
             known = await storage.known_ids(mine.keys(), include_old=False) if mine else set()
-            selected = await asyncio.to_thread(_select, mine, known, classifier, untitled, per) if mine else []
+            selected = await asyncio.to_thread(_select, mine, known, classifier, untitled, per, prefilter) if mine else []
             totals.update(candidates=len(mine), known=len(known), selected=len(selected))
             progress.extend([c.source_id for c in selected])
             progress.note = f"sitemaps read: {len(found)}/{len(sources)} outlets"
