@@ -323,18 +323,18 @@ avn backfill --status                 # what is done, partial, left to retry
   WordPress files, an entry is kept when its `lastmod` is in the month or up to 31 days after
   (an article edited much later can be missed). The article's own date then decides: one
   published more than a day outside the month is not saved.
-- **Every article is read** (like the daily run): every new link in the period is downloaded
-  and judged on its full text, except links already stored or judged, off-topic sections,
-  world news not about Bangladesh, and untitled links in video, photo, gallery, live, podcast
-  and horoscope sections. A story whose headline has no keyword (The Daily Star's "Shot, maimed
-  and left to suffer", 2026-12-08, about kneecapping) is kept on its body.
-- **Headline pre-filter (off, no setting):** only `avn backfill --prefilter`, typed for one
-  run, turns it on; `settings.yaml` has no switch for it, so it can't be left on by mistake. It
-  downloads only links whose sitemap headline (`news:title`) or headline slug in the URL
-  (`.../3-banks-get-emergency-funds-3789026`, Bangla slugs too) has a keyword. Faster, but it
-  loses stories with plain headlines; a run then counts them per outlet as `headline_skipped`.
-  Entries with neither (URL ends in an id, like Prothom Alo's `/uyrdgbm7hw`) are downloaded
-  with `backfill.untitled: download` (default) or left out with `skip` (`--untitled`).
+- **Headline pre-filter (default):** only links whose sitemap headline (`news:title`) or headline
+  slug in the URL (`.../3-banks-get-emergency-funds-3789026`, Bangla slugs too) has a keyword are
+  downloaded. Faster, but it loses stories with plain headlines (The Daily Star's "Shot, maimed
+  and left to suffer", 2026-12-08, about kneecapping); each run counts the links it left out per
+  outlet as `headline_skipped`. Entries with neither (URL ends in an id, like Prothom Alo's
+  `/uyrdgbm7hw`) are downloaded with `backfill.untitled: download` (default) or left out with
+  `skip` (`--untitled`).
+- **`--full-articles`** turns the pre-filter off for that run: every new link is downloaded and
+  judged on its full text, like the daily run. Only matching articles are saved.
+- **Never downloaded, in either mode:** links already stored or judged, off-topic sections, world
+  news not about Bangladesh, and untitled links in video, photo, gallery, live, podcast and
+  horoscope sections.
 - **Same rules as the daily run** after that: classification, aliases, districts, story
   clusters (against articles published within 3 days), raw page storage. No per-outlet cap.
   Links an earlier daily run skipped only for being too old are not skipped here, and the
@@ -379,14 +379,16 @@ avn backfill --status                 # what is done, partial, left to retry
 - **Not possible from sitemaps (2026-11 probe):** janakantha, ntv, observerbd, unb, rtv and
   ekhontv have no sitemap; jamunatv and dailysun daily sitemaps list `#` instead of links;
   gramerkagoj's article sitemaps carry no dates.
-- **Cost:** a big outlet has 100-300 articles a day, and every one is downloaded (about
-  3,000-12,000 a month per outlet at 2 s each, all outlets in parallel): a month takes about
-  10-12 hours, set by the busiest outlet (tbsnews, ~3.5-4 s a request with download time);
-  a quarter-month about 3, with about 3,000 requests per site, within what sites have already
-  taken from us in one run without blocking (up to ~4,500). Try one period with `--dry-run` before a long range.
-- **Periods backfilled with the pre-filter on** (every backfill before 2026-12-18) lack the
-  stories it dropped. `avn backfill <periods> --redo` downloads only those: links already
-  saved or judged are known and skipped.
+- **Cost:** a big outlet has 100-300 articles a day. By default only headline hits and untitled
+  links are downloaded: a month takes about 3-5 hours. With `--full-articles` every one is (about
+  3,000-12,000 a month per outlet at 2 s each, all outlets in parallel): about 10-12 hours a month,
+  set by the busiest outlet (tbsnews, ~3.5-4 s a request with download time); a quarter-month
+  about 3, with about 3,000 requests per site, within what sites have already taken from us in one
+  run without blocking (up to ~4,500). Try one period with `--dry-run` before a long range.
+- **Recovering what the pre-filter left out:** a finished period counts as done in either mode, so
+  use `avn backfill <periods> --full-articles --redo`. Links already saved or judged are known and
+  skipped. After an interrupted `--full-articles` run, repeat it with the flag: without it, the
+  outlets left are done on headlines only.
 
 ## Known limits
 
@@ -398,9 +400,9 @@ avn backfill --status                 # what is done, partial, left to retry
 - "Load more" buttons driven by JavaScript are not followed. Only real next-page links are.
 - Some menus put sub-tabs at the top level, so a few sub-tabs get scanned. That costs only
   extra page requests.
-- A headline without any keyword, from a site that gives no summary, can be missed when a
-  pre-filter is turned on (the daily run's `prefilter` setting, or `avn backfill --prefilter`;
-  both off by default).
+- A headline without any keyword, from a site that gives no summary, can be missed by
+  the headline pre-filter: on by default in a backfill (`--full-articles` turns it off), off by
+  default in the daily run (`prefilter` setting).
 
 ## Checking
 

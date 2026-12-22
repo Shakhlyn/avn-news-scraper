@@ -648,7 +648,7 @@ either a lost story (read as too old) or old news shown as new.
   machine would lose the site too. Check the block log after each backfill.
 - **Replaces:** the "speed up below the delay" rejection in section 11, for these four sites.
 
-### 9.4 Pre-filter on the sitemap headline or URL slug; untitled entries downloaded by default *(replaced 2026-12-18 by 9.12)*
+### 9.4 Pre-filter on the sitemap headline or URL slug; untitled entries downloaded by default *(replaced 2026-12-18 by 9.12; the default again since 2026-12-22, 9.13)*
 
 - **Rule:** with a headline, only keyword hits are downloaded. With none (Prothom Alo's
   `/uyrdgbm7hw`), `backfill.untitled: download` (default) downloads to judge; `skip` leaves out.
@@ -733,7 +733,7 @@ either a lost story (read as too old) or old news shown as new.
 
 ---
 
-### 9.12 Backfill downloads every new link and judges it on the full text (2026-12-18)
+### 9.12 Backfill downloads every new link and judges it on the full text (2026-12-18) *(since 2026-12-22 only with `--full-articles`, 9.13)*
 
 - **Rule:** every new link in the period is downloaded and classified on its text, as in the
   daily run (4.1). Still skipped without download: known links, off-topic sections, world news
@@ -754,6 +754,18 @@ either a lost story (read as too old) or old news shown as new.
   so the stricter breaker (9.8) may stop a site more often: check the block log after each run.
 - **Replaces:** 9.4. Answers ticket-029 (recall unmeasured) by removing the filter.
 - **Evidence:** ticket-053.
+
+### 9.13 Backfill filters on headlines by default; `--full-articles` reads every link (2026-12-22)
+
+- **Rule:** `avn backfill` uses the headline pre-filter of 9.4. `avn backfill --full-articles`
+  does 9.12: every new link downloaded, judged on its full text, saved only if it matches. The
+  `--prefilter` flag is gone. Each run counts the links left out as `headline_skipped`, and the
+  summary prints the total.
+- **Why:** the user's call: the fast backfill (~3-5 h a month) is the normal one, and the full one
+  (~10-12 h, 10-15x the requests per site) is asked for when wanted.
+- **Cost:** a default backfill misses stories whose keywords are only in the body, as in 9.12's
+  Daily Star example. `--full-articles --redo` recovers them.
+- **Replaces:** 9.12 as the default. **Evidence:** ticket-054.
 
 ## 10. Safety against hostile pages
 
@@ -791,7 +803,7 @@ either a lost story (read as too old) or old news shown as new.
   they're one server; sites on one shared hosting server are paced separately; robots.txt
   `Crawl-delay` isn't read (ticket-032).
 - Downloaded non-matches aren't kept, so better keywords can't recover them (ticket-030).
-- Backfills run before 2026-12-18 used the headline pre-filter; redo them with `--redo` (9.12).
+- A default backfill misses stories with plain headlines; `--full-articles --redo` recovers them (9.13).
 
 ## Timeline of changed decisions
 | 2026-11-23 | Menu/footer tab links downloaded as articles | Dropped before probes and download | 2.4, 2.8 |
@@ -821,6 +833,7 @@ either a lost story (read as too old) or old news shown as new.
 | 2026-11-23 | Any `<time>` in the `<article>`; written date only near the longest `<h1>`; ISO date fields; guess before URL | Title-matched headline, `<time>`s near it outside cards, Bangla/English written dates, URL day, guess checked | 5.1, 5.6, 5.8 |
 | 2026-11-24 | Backfill silent until the summary | Progress line every 5 min, saved and most left per outlet | 9.9 |
 | 2026-12-18 | Backfill: headline pre-filter | Every new link downloaded, full text | 9.4, 9.12 |
+| 2026-12-22 | Backfill: every new link downloaded | Headline pre-filter by default, every link with `--full-articles` | 9.4, 9.12, 9.13 |
 | 2026-11-24 | WordPress sitemap files read newest first down to the period | Binary search for the period, then read back | 9.10 |
 | 2026-11-24 | Backfill reads every outlet's sitemaps, then downloads | Each outlet's downloads start when its sitemaps are read | 9.11 |
 | 2026-11-29 | CSV/Excel exports rebuilt after every run | No exports; Postgres only | 6.6 |

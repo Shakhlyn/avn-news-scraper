@@ -159,14 +159,12 @@ def make_archive_site(requests: Counter):
     return httpx.MockTransport(handler)
 
 
-def make_config(tmp_path, keywords, untitled="download", prefilter=None) -> Config:
+def make_config(tmp_path, keywords, untitled="download") -> Config:
     settings = {
         "timezone": "Asia/Dhaka", "data_dir": str(tmp_path),
         "http": {"per_host_delay": 0, "per_host_jitter": 0, "retries": 0, "respect_robots": True},
         "backfill": {"per_host_delay": 0, "untitled": untitled},
     }
-    if prefilter is not None:
-        settings["backfill"]["prefilter"] = prefilter
     source = Source(id="fake", name="Fake Daily", language="bn", type="national", homepage=SITE + "/")
     return Config(settings=settings, sources=[source], keywords=keywords, config_dir=tmp_path)
 
@@ -185,22 +183,21 @@ async def test_backfill_month_end_to_end(tmp_path, cfg, database):
     await storage.close()
 
     [result] = await run_backfill(config, opts, transport=make_archive_site(requests), gate=gate)
-    # The plain headline is downloaded and kept on its body text, like the daily run would.
-    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY, PLAIN}
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
     assert {r["published_date"] for r in result.saved} == {"2025-05-03"}
-    assert requests[PLAIN_PATH] == 1
+    assert requests[PLAIN_PATH] == 0  # no keyword in its headline
     assert requests["/sports/article/103/cricket-team-wins-series"] == 0  # off-topic section
     assert requests["/video/hlvbbf8n0b"] == 0  # untitled, but a video: nothing to read
     assert sum(requests[f"/sitemap/sitemap-daily-2025-05-{d:02d}.xml"] for d in range(1, 32)) == 31
     src = result.sources["fake"]
     assert (src["status"], src["layout"], src["candidates"], src["untitled"], src["saved"]) == \
-        ("done", "daily", 5, 2, 3)
-    assert "headline_skipped" not in src
+        ("done", "daily", 5, 2, 2)
+    assert src["headline_skipped"] == 1
 
     storage = await PostgresStorage.open(tmp_path)
     try:
         [row] = await storage.backfill_progress([Period(date(2025, 5, 1), date(2025, 5, 31))])
-        assert (row["status"], row["saved"]) == ("done", 3)
+        assert (row["status"], row["saved"]) == ("done", 2)
         assert await storage.last_full_run() is None  # a backfill is not the daily run
         runs = await storage.query_all("SELECT stats->'backfill'->>'month' AS month FROM runs")
         assert [r["month"] for r in runs] == ["2025-05"]
@@ -221,11 +218,11 @@ async def test_backfill_untitled_skip_and_dry_run(tmp_path, cfg, database, caplo
     with caplog.at_level(logging.INFO, logger="avn_scraper.scraper.backfill"):
         [result] = await run_backfill(config, opts, transport=make_archive_site(requests),
                                       gate=RunGate())
-    assert sorted(r["title"] for r in result.saved) == sorted([BORDER, PLAIN])
+    assert [r["title"] for r in result.saved] == [BORDER]
     # The terminal gets the daily run's progress line, with what is saved and left.
     [done] = [r.message for r in caplog.records if r.message.startswith("download done:")]
-    assert done.startswith("download done: 2025-05 articles downloaded: national 2/2 (")
-    assert "; 2 saved; " in done and "most left" not in done
+    assert done.startswith("download done: 2025-05 articles downloaded: national 1/1 (")
+    assert "; 1 saved; " in done and "most left" not in done
     assert requests["/bangladesh/k3j9x2"] == 0
     storage = await PostgresStorage.open(tmp_path)
     try:
@@ -236,26 +233,44 @@ async def test_backfill_untitled_skip_and_dry_run(tmp_path, cfg, database, caplo
 
 
 @pytest.mark.anyio
-async def test_backfill_headline_prefilter_only_with_the_option(tmp_path, cfg, database):
-    """With --prefilter, a plain headline is not downloaded: the loss it was turned off for."""
+async def test_full_articles_downloads_every_link_and_keeps_only_matches(tmp_path, cfg, database):
+    """With --full-articles a plain headline is downloaded and kept on its body text; an
+    article with no keyword anywhere is downloaded but not saved."""
     config = make_config(tmp_path, cfg.keywords)
     requests: Counter = Counter()
-    opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))], dry_run=True, prefilter=True)
-    [result] = await run_backfill(config, opts, transport=make_archive_site(requests), gate=RunGate())
-    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
-    assert requests[PLAIN_PATH] == 0
-    assert result.sources["fake"]["headline_skipped"] == 1
+    site = make_archive_site(requests)
+    dull = "/national/article/105/new-library-opens-in-town"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sitemap/sitemap-daily-2025-05-04.xml":
+            return httpx.Response(200, headers={"Content-Type": "application/xml; charset=utf-8"},
+                                  stream=_Stream(_urlset(dull).encode()))
+        if request.url.path == dull:
+            requests[dull] += 1
+            return httpx.Response(200, headers={"Content-Type": "text/html; charset=utf-8"}, stream=_Stream(_article(
+                "New library opens in town", "The library has two reading rooms and opens every morning. " * 5,
+                "2025-05-04T10:00:00+06:00").encode()))
+        return site.handler(request)
+
+    opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))], dry_run=True, full_articles=True)
+    [result] = await run_backfill(config, opts, transport=httpx.MockTransport(handler), gate=RunGate())
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY, PLAIN}
+    assert (requests[PLAIN_PATH], requests[dull]) == (1, 1)
+    assert requests["/sports/article/103/cricket-team-wins-series"] == 0  # off-topic section
+    assert "headline_skipped" not in result.sources["fake"]
 
 
 @pytest.mark.anyio
-async def test_no_setting_turns_the_backfill_prefilter_on(tmp_path, cfg, database):
-    """Only the option can: a forgotten `backfill.prefilter: true` must not silently lose news."""
-    config = make_config(tmp_path, cfg.keywords, prefilter=True)
+async def test_full_articles_redo_downloads_only_what_the_headline_filter_left_out(tmp_path, cfg, database):
+    config = make_config(tmp_path, cfg.keywords)
+    periods = [Period(date(2025, 5, 1), date(2025, 5, 31))]
+    await run_backfill(config, BackfillOptions(periods=periods), transport=make_archive_site(Counter()),
+                       gate=RunGate())
     requests: Counter = Counter()
-    opts = BackfillOptions(periods=[Period(date(2025, 5, 1), date(2025, 5, 31))], dry_run=True)
-    [result] = await run_backfill(config, opts, transport=make_archive_site(requests), gate=RunGate())
-    assert PLAIN in {r["title"] for r in result.saved}
-    assert requests[PLAIN_PATH] == 1
+    [again] = await run_backfill(config, BackfillOptions(periods=periods, redo=True, full_articles=True),
+                                 transport=make_archive_site(requests), gate=RunGate())
+    assert [r["title"] for r in again.saved] == [PLAIN]
+    assert requests[f"/national/article/101/{SLUG}"] == requests["/bangladesh/k3j9x2"] == 0
 
 
 @pytest.mark.anyio
@@ -287,13 +302,13 @@ async def test_a_slow_outlet_does_not_hold_back_another_outlets_downloads(tmp_pa
         [result] = await run_backfill(config, opts, transport=httpx.MockTransport(handler),
                                       gate=RunGate())
 
-    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY, PLAIN}
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
     article_at = min(t for t, e in events if e == f"fast /national/article/101/{SLUG}")
     slow_answered = max(t for t, e in events if e == "slow /robots.txt answered")
     assert article_at < slow_answered  # downloaded while the slow outlet was still reading
     assert result.sources["slow"]["status"] == "failed"  # no sitemap: retried next time
     assert result.sources["fake"]["status"] == "done"
-    assert any("backfill 2025-05: 5 candidates, 0 known, 3 to download" in r.message for r in caplog.records)
+    assert any("backfill 2025-05: 5 candidates, 0 known, 2 to download" in r.message for r in caplog.records)
 
 
 @pytest.mark.anyio
@@ -316,7 +331,7 @@ async def test_an_outlet_whose_sitemap_index_raises_is_failed_not_a_crash(tmp_pa
     [result] = await run_backfill(config, opts, transport=make_archive_site(Counter()),
                                   gate=RunGate())
 
-    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY, PLAIN}
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
     broken = result.sources["broken"]
     assert (broken["status"], broken["layout"]) == ("failed", "none")
     assert "index parser blew up" in broken["error"]
@@ -515,7 +530,7 @@ async def test_backfill_one_day_reads_only_that_day(tmp_path, cfg, database):
     day = Period(date(2025, 5, 3), date(2025, 5, 3))
     [result] = await run_backfill(config, BackfillOptions(periods=[day]), transport=make_archive_site(requests),
                                   gate=gate)
-    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY, PLAIN}
+    assert {r["title"] for r in result.saved} == {BORDER, CUSTODY}
     daily = [p for p in requests if p.startswith("/sitemap/sitemap-daily-2025-05")]
     assert daily == ["/sitemap/sitemap-daily-2025-05-03.xml"]  # not the other 30 days
     assert result.sources["fake"]["status"] == "done"

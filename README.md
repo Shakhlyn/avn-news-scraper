@@ -145,17 +145,18 @@ avn backfill --status                  # what is done, partial, or left to retry
   twice. `--redo` repeats periods that are already done. Asking for the same days as a
   range or as a quarter counts as the same period, but a finished day doesn't mark its
   whole month as done.
-- **It reads every article.** Every new link in the period is downloaded and judged on its
-  full text, so a story with a plain headline is not missed. A month takes about 10-12
-  hours (a quarter-month about 3). `--prefilter` downloads only links whose headline has a
-  keyword: faster, but it misses stories.
-- **Past months still lack the dropped stories.** Periods backfilled before 2026-12-18 used
-  that headline filter. Re-run them with `avn backfill <periods> --redo`. Links already
-  saved or checked are skipped, so only the dropped ones are downloaded:
+- **By default it filters on headlines.** Only links whose headline (or the words in the URL)
+  has a keyword are downloaded. A month takes about 3-5 hours, but a story with a plain
+  headline is missed. The summary shows how many links were not read.
+- **`--full-articles` reads everything.** Every new link in the period is downloaded and its
+  full text checked; only articles that match are saved. A month takes about 10-12 hours (a
+  quarter-month about 3).
+- **To recover missed stories in a finished period,** add `--redo`. Links already saved or
+  checked are skipped, so only the ones left out before are downloaded:
 
   ```bash
-  avn backfill 2026-10-q1 --redo    # one quarter-month at a time keeps each site's load low
-  avn backfill 2025-01..2026-11 --redo
+  avn backfill 2026-10-q1 --full-articles          # a new period
+  avn backfill 2026-10-q1 --full-articles --redo   # a period already backfilled
   ```
 - **It's slower and politer than the daily scrape** (2 seconds between requests to a site),
   because it runs for hours. Only one backfill runs at a time, and it pauses while the

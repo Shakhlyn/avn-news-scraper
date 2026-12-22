@@ -145,6 +145,9 @@ def _print_period(r: PeriodResult) -> None:
     selected = sum(s.get("selected", 0) for s in r.sources.values())
     console.print(f"[bold]{r.period.label}[/] in {r.duration / 60:.1f} min: {candidates} in archives, "
                   f"{selected} downloaded, saved {r.outcome.get('saved', 0)} - outlets {dict(statuses)}")
+    if unread := sum(s.get("headline_skipped", 0) for s in r.sources.values()):
+        console.print(f"  [dim]{unread} not read: no keyword in the headline "
+                      "(--full-articles --redo reads them too)[/]")
     for sid, s in sorted(r.sources.items()):
         if s["status"] in ("failed", "partial"):
             why = s.get("error") or s.get("partial_reason") or "unknown"
@@ -164,9 +167,9 @@ def backfill(
     redo: bool = typer.Option(False, "--redo", help="Also redo outlet-periods already done"),
     untitled: Optional[str] = typer.Option(None, help="Entries with no headline: download | skip "
                                                       "(default: settings backfill.untitled)"),
-    prefilter: bool = typer.Option(False, "--prefilter",
-                                   help="Download only links whose headline has a keyword: faster, but "
-                                        "misses stories (default: every link, judged on full text)"),
+    full_articles: bool = typer.Option(False, "--full-articles",
+                                       help="Download every link and judge it on its full text: about 3x slower, "
+                                            "misses less (default: only links whose headline has a keyword)"),
     status: bool = typer.Option(False, "--status", help="Show backfill progress and exit"),
     verbose: bool = typer.Option(False, "--verbose", "-v"),
     config: Optional[Path] = ConfigOpt,
@@ -188,7 +191,7 @@ def backfill(
                       "or `avn backfill 2024-08-01..2024-08-07`.[/]")
         raise typer.Exit(2)
     opts = BackfillOptions(periods=wanted, only_sources=_split(sources), dry_run=dry_run, redo=redo,
-                           untitled=untitled, prefilter=prefilter)
+                           untitled=untitled, full_articles=full_articles)
     span = wanted[0].label if len(wanted) == 1 else f"{wanted[0].label} .. {wanted[-1].label}"
     console.print(f"Backfilling {len(wanted)} period(s): {span}" + (" (dry run)" if dry_run else ""))
     try:
